@@ -1,0 +1,62 @@
+{
+  "provenance": "manually_curated",
+  "automated_verification": false,
+  "records": [
+    {
+      "title": "Octopus arms hold most of the animal's neurons",
+      "evidence": "Octopuses have over 500 million neurons, and two-thirds of them are in the nerve cords of the arms, which lets the arms act with a degree of independence. A severed arm can still move and respond to stimuli.",
+      "source_title": "Octopus - Wikipedia",
+      "source_url": "https://en.wikipedia.org/wiki/Octopus",
+      "keywords": ["octopus", "octopuses", "animal", "animals", "ocean", "sea", "brain", "intelligence", "biology"]
+    },
+    {
+      "title": "The Bloop: a mysterious ocean sound that was an icequake",
+      "evidence": "In 1997, hydrophones placed more than 3,219 kilometers apart across the Pacific recorded an extremely loud, unfamiliar sound. Its source was identified in 2005 as an icequake: an iceberg cracking and breaking away from an Antarctic glacier.",
+      "source_title": "What is the bloop? - NOAA National Ocean Service",
+      "source_url": "https://oceanservice.noaa.gov/facts/bloop.html",
+      "keywords": ["bloop", "sound", "sounds", "ocean", "sea", "antarctica", "ice", "iceberg", "mystery", "mysteries"]
+    },
+    {
+      "title": "Death Valley's sailing stones are pushed by thin ice",
+      "evidence": "Rocks on Racetrack Playa, some weighing as much as 320 kilograms, leave long trails across a dry lake bed. Researchers saw them move in December 2013: thin floating ice sheets, driven by light winds over a shallow pond, shoved the rocks through soft mud.",
+      "source_title": "The Racetrack - Death Valley National Park (U.S. National Park Service)",
+      "source_url": "https://www.nps.gov/deva/planyourvisit/the-racetrack.htm",
+      "keywords": ["rock", "rocks", "stones", "desert", "racetrack", "playa", "geology", "california", "mystery", "mysteries"]
+    },
+    {
+      "title": "Venus takes longer to spin once than to orbit the Sun",
+      "evidence": "Venus takes 243 Earth days to rotate once but only 225 Earth days to orbit the Sun. It spins backward compared to Earth, so the Sun would rise in the west and set in the east.",
+      "source_title": "Venus: Facts - NASA Science",
+      "source_url": "https://science.nasa.gov/venus/venus-facts/",
+      "keywords": ["venus", "planet", "planets", "space", "astronomy", "solar", "time"]
+    },
+    {
+      "title": "The dancing plague of 1518",
+      "evidence": "In July 1518 a woman known as Frau Troffea began dancing uncontrollably in a Strasbourg street. Somewhere between 50 and 400 people danced for weeks. Why they danced is not known; stress-induced mass hysteria is the most popular theory, and the number of deaths, if any, is disputed.",
+      "source_title": "Dancing plague of 1518 - Wikipedia",
+      "source_url": "https://en.wikipedia.org/wiki/Dancing_plague_of_1518",
+      "keywords": ["dance", "dancing", "plague", "history", "medieval", "strasbourg", "france", "psychology", "unsolved", "mystery", "mysteries"]
+    },
+    {
+      "title": "Pando: a forest that is one tree",
+      "evidence": "Pando is a quaking aspen clone in Utah with an estimated 47,000 stems. They look like separate trees but are genetically identical parts of one tree, joined by a root system spanning 42.8 hectares (106 acres).",
+      "source_title": "Pando (tree) - Wikipedia",
+      "source_url": "https://en.wikipedia.org/wiki/Pando_(tree)",
+      "keywords": ["pando", "tree", "trees", "forest", "forests", "aspen", "plant", "plants", "clone", "utah", "biology"]
+    },
+    {
+      "title": "The Wow! signal has never been explained",
+      "evidence": "On August 15, 1977, Ohio State University's Big Ear radio telescope detected a strong narrowband radio signal lasting the full 72 seconds it could be observed. Despite follow-up searches it has never recurred, and no explanation has been confirmed.",
+      "source_title": "Wow! signal - Wikipedia",
+      "source_url": "https://en.wikipedia.org/wiki/Wow!_signal",
+      "keywords": ["wow", "signal", "radio", "space", "astronomy", "aliens", "extraterrestrial", "seti", "unsolved", "mystery", "mysteries"]
+    },
+    {
+      "title": "The Voynich manuscript remains undeciphered",
+      "evidence": "The Voynich manuscript is an illustrated book handwritten in an unknown script. Radiocarbon dating places its parchment between 1404 and 1438. Codebreakers from both World Wars studied it, but it has never been demonstrably deciphered.",
+      "source_title": "Voynich manuscript - Wikipedia",
+      "source_url": "https://en.wikipedia.org/wiki/Voynich_manuscript",
+      "keywords": ["voynich", "manuscript", "book", "books", "language", "code", "cipher", "cryptography", "history", "medieval", "unsolved", "mystery", "mysteries"]
+    }
+  ]
+}

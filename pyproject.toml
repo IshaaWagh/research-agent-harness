@@ -1,0 +1,22 @@
+[project]
+name = "questbunny-research-harness"
+version = "0.1.0"
+description = "Local single-agent research harness for experimenting with the QuestBunny research workflow."
+requires-python = ">=3.11"
+dependencies = [
+    # Also installs langchain, langchain-core and langgraph.
+    "deepagents==0.7.53",
+    # Gemini integration, loaded for "google_genai:" model names.
+    "langchain-google-genai==4.6.0",
+    "python-dotenv>=1.2,<2",
+    # HTTP client for the search providers (also used by the Gemini library).
+    "httpx2>=2.18,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9,<10"]
+
+[tool.pytest.ini_options]
+# Only our tests: deepagents-reference/ contains its own large test suite.
+testpaths = ["tests"]
+pythonpath = ["."]

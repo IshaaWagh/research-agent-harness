@@ -1,0 +1,56 @@
+"""A research trail with canned search results and pages. It makes no network calls."""
+
+from questbunny_harness.trail import ResearchTrail
+from questbunny_harness.web_search import UNTRUSTED_NOTICE, source_id_for
+
+OCTOPUS_URL = "https://en.wikipedia.org/wiki/Octopus"
+JOURNAL_URL = "https://journal.example.org/octopus-arms"
+
+
+class CannedSearch:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, query, site=""):
+        self.calls.append((query, site))
+        if "nothing" in query:
+            return {"status": "no_match", "query": query, "notice": UNTRUSTED_NOTICE, "provider_notes": [], "results": []}
+        return {
+            "status": "ok",
+            "query": query,
+            "notice": UNTRUSTED_NOTICE,
+            "provider_notes": [],
+            "results": [{
+                "source_id": source_id_for(OCTOPUS_URL),
+                "title": "Octopus - Wikipedia",
+                "url": OCTOPUS_URL,
+                "domain": "en.wikipedia.org",
+                "excerpt": "Two-thirds of an octopus's neurons are in its arms.",
+                "found_by": ["tavily"],
+                "seed_domain": False,
+            }],
+        }
+
+
+class CannedRead:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, known_urls=None):
+        self.calls.append(url)
+        return {
+            "status": "ok",
+            "source_id": source_id_for(url),
+            "url": url,
+            "final_url": url,
+            "title": "Octopus",
+            "text": "The arms can act with some independence from the brain.",
+            "text_truncated": False,
+            "extracted_from": "article",
+            "leads": [{"url": JOURNAL_URL, "text": "a study of octopus arms"}],
+            "notice": UNTRUSTED_NOTICE,
+        }
+
+
+def fake_trail() -> ResearchTrail:
+    return ResearchTrail(search_fn=CannedSearch(), read_fn=CannedRead())
