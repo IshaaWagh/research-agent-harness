@@ -5,6 +5,9 @@ from questbunny_harness.web_search import UNTRUSTED_NOTICE, source_id_for
 
 OCTOPUS_URL = "https://en.wikipedia.org/wiki/Octopus"
 JOURNAL_URL = "https://journal.example.org/octopus-arms"
+OCTOPUS_ID = source_id_for(OCTOPUS_URL)
+EXCERPT = "Two-thirds of an octopus's neurons are in its arms."
+PAGE_TEXT = "The arms can act with some independence from the brain."
 
 
 class CannedSearch:
@@ -25,7 +28,7 @@ class CannedSearch:
                 "title": "Octopus - Wikipedia",
                 "url": OCTOPUS_URL,
                 "domain": "en.wikipedia.org",
-                "excerpt": "Two-thirds of an octopus's neurons are in its arms.",
+                "excerpt": EXCERPT,
                 "found_by": ["tavily"],
                 "seed_domain": False,
             }],
@@ -44,7 +47,7 @@ class CannedRead:
             "url": url,
             "final_url": url,
             "title": "Octopus",
-            "text": "The arms can act with some independence from the brain.",
+            "text": PAGE_TEXT,
             "text_truncated": False,
             "extracted_from": "article",
             "leads": [{"url": JOURNAL_URL, "text": "a study of octopus arms"}],

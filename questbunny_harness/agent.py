@@ -1,4 +1,4 @@
-﻿"""Builds the research agent. This is the only module that configures DeepAgents."""
+"""Builds the research agent. This is the only module that configures DeepAgents."""
 
 from deepagents import (
     FilesystemMiddleware,
@@ -10,12 +10,16 @@ from deepagents import (
     register_provider_profile,
 )
 from langchain.agents.middleware import ModelCallLimitMiddleware
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph.state import CompiledStateGraph
 
 from questbunny_harness.config import PROVIDER
 from questbunny_harness.prompts import SYSTEM_PROMPT
+from questbunny_harness.schemas import ResearchReport
 from questbunny_harness.trail import ResearchTrail, make_tools
+
+REPORT_TOOL = ResearchReport.__name__  # the tool the model calls to hand in its report
 
 MAX_MODEL_CALLS = 8
 MODEL_TIMEOUT_SECONDS = 120
@@ -47,7 +51,11 @@ register_harness_profile(
 
 
 def build_agent(model: str | BaseChatModel, trail: ResearchTrail | None = None) -> CompiledStateGraph:
-    """Build a single agent whose only visible tools are search_web and read_page.
+    """Build a single agent that researches with search_web and read_page.
+
+    The agent finishes by calling the ResearchReport tool; the parsed report is
+    in the final state as "structured_response". The model must call a tool on
+    every turn, so it cannot end with plain text.
 
     Args:
         model: A "google_genai:<model>" string, or a chat model object that
@@ -60,6 +68,9 @@ def build_agent(model: str | BaseChatModel, trail: ResearchTrail | None = None) 
         model=model,
         tools=make_tools(trail if trail is not None else ResearchTrail()),
         system_prompt=SYSTEM_PROMPT,
+        # The report is offered as one more tool. If it fails validation, the
+        # error goes back to the model so it can fix the report (using a model call).
+        response_format=ToolStrategy(ResearchReport),
         middleware=[
             # Replaces the default, removing every other built-in file tool.
             FilesystemMiddleware(tools=["read_file"]),

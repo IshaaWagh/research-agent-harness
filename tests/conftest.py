@@ -2,7 +2,7 @@
 
 import pytest
 
-from questbunny_harness import config, page_reader, web_search
+from questbunny_harness import config, page_reader, runs, web_search
 
 VARIABLES = (
     "GOOGLE_API_KEY",
@@ -24,6 +24,7 @@ def isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setattr(config, "ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(web_search, "SEEDS_PATH", tmp_path / "niche_seeds.json")
+    monkeypatch.setattr(runs, "RUNS_DIR", tmp_path / "runs")  # never write into the project
 
 
 @pytest.fixture(autouse=True)

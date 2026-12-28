@@ -1,8 +1,8 @@
 """Runs the agent and prints each visible step, with timings and retries.
 
-Only tool requests, tool results and normal reply text are shown. Reply text is
-always read through `.text`, which leaves out any private reasoning blocks, so
-never print a message's raw `.content` for the model here.
+Only tool requests, tool results, the report and normal reply text are shown.
+Reply text is always read through `.text`, which leaves out any private
+reasoning blocks, so never print a message's raw `.content` for the model here.
 """
 
 import json
@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 
+from questbunny_harness.evidence import ReviewedReport, check_report
+from questbunny_harness.schemas import ResearchReport
 from questbunny_harness.trail import ResearchTrail
 
 MAX_RESULT_CHARS = 2000
@@ -39,21 +41,46 @@ class RunStats:
     tool_calls: int = 0
     tool_seconds: float = 0.0
     retries: int = 0
+    total_seconds: float = 0.0
 
 
-def run_with_trace(agent: CompiledStateGraph, task: str, trail: ResearchTrail | None = None) -> bool:
+@dataclass
+class RunResult:
+    """What a finished run produced. `report` is None if no report was handed in."""
+
+    report: ResearchReport | None
+    reviewed: ReviewedReport | None
+    stats: RunStats
+
+    @property
+    def answered(self) -> bool:
+        return self.report is not None
+
+
+REPORT_TOOL = ResearchReport.__name__
+
+
+def run_with_trace(
+    agent: CompiledStateGraph,
+    task: str,
+    trail: ResearchTrail | None = None,
+    stats: RunStats | None = None,
+) -> RunResult:
     """Run the agent on a task, printing steps as they happen.
 
-    The research trail (if given) and a summary of timings and retries are
-    printed at the end, even when the run fails with an error.
+    If the agent hands in a report and a trail is given, the report's
+    discoveries are checked against the trail's sources and printed. The trail
+    and a summary of timings and retries are printed at the end, even when the
+    run fails with an error.
 
-    Returns:
-        True if the model gave a final answer, False if the run was stopped by
-        the model-call limit or ended without any answer text.
+    Args:
+        stats: Filled in as the run goes, so the caller still has the timings
+            if the run raises an error.
     """
     _print_step("TASK", task)
-    answered = False
-    stats = RunStats()
+    report: ResearchReport | None = None
+    reviewed: ReviewedReport | None = None
+    stats = stats if stats is not None else RunStats()
     started = last_event = _clock()
 
     stream = agent.stream(
@@ -75,20 +102,33 @@ def run_with_trace(agent: CompiledStateGraph, task: str, trail: ResearchTrail | 
                     elif step == "tools":
                         stats.tool_calls += 1
                         stats.tool_seconds += seconds
+                    update = update or {}
+                    handed_in = update.get("structured_response")
+                    if step == "model" and isinstance(handed_in, ResearchReport):
+                        report = handed_in
                     # Most middleware steps report no messages.
-                    for message in (update or {}).get("messages") or []:
+                    for message in update.get("messages") or []:
                         if step == "model" and isinstance(message, AIMessage):
-                            answered = _print_model_message(message, seconds)
+                            _print_model_message(message, seconds)
+                        elif step == "model" and isinstance(message, ToolMessage) and handed_in is None:
+                            # The report did not fit the schema; the error goes back to the model.
+                            _print_step("REPORT FORMAT ERROR", message.text)
                         elif step == "tools" and isinstance(message, ToolMessage):
                             _print_tool_result(message, seconds)
                         elif step.startswith("ModelCallLimitMiddleware"):
                             _print_step("STOPPED", message.text)
+        if report is not None and trail is not None:
+            reviewed = check_report(report, trail)
+            print_discoveries(reviewed)
+        elif report is not None:
+            _print_step("REPORT", report.model_dump_json(indent=2))
     finally:
+        stats.total_seconds = _clock() - started
         if trail is not None:
             _print_trail(trail)
-        _print_summary(stats, _clock() - started)
+        _print_summary(stats)
 
-    return answered
+    return RunResult(report=report, reviewed=reviewed, stats=stats)
 
 
 @contextmanager
@@ -129,21 +169,50 @@ def _describe_retry(message: str) -> str:
     return text
 
 
-def _print_model_message(message: AIMessage, seconds: float) -> bool:
-    """Print a model reply. Returns True if it is a final answer."""
+def _print_model_message(message: AIMessage, seconds: float) -> None:
     took = _took(seconds)
     if not message.tool_calls:
-        _print_step(f"FINAL ANSWER {took}", message.text or "(the model returned no text)")
-        return bool(message.text)
+        # Only expected if a model ignores the instruction to always call a tool.
+        _print_step(f"MODEL {took}", message.text or "(the model returned no text)")
+        return
 
     if message.text:
         _print_step(f"MODEL {took}", message.text)
         took = ""  # Show the time once, on the first heading of this reply.
     for call in message.tool_calls:
-        arguments = json.dumps(call["args"], ensure_ascii=False)
-        _print_step(f"MODEL requests {call['name']} {took}".rstrip(), f"arguments: {arguments}")
+        if call["name"] == REPORT_TOOL:
+            count = len(call["args"].get("discoveries") or [])
+            _print_step(f"MODEL hands in {REPORT_TOOL} {took}".rstrip(), f"{count} discoveries")
+        else:
+            arguments = json.dumps(call["args"], ensure_ascii=False)
+            _print_step(f"MODEL requests {call['name']} {took}".rstrip(), f"arguments: {arguments}")
         took = ""
-    return False
+
+
+def print_discoveries(reviewed: ReviewedReport) -> None:
+    """Print the checked discoveries, then the rejected ones with reasons."""
+    counts = (
+        f"{len(reviewed.verified)} verified, {len(reviewed.excerpt_only)} excerpt only, "
+        f"{len(reviewed.rejected)} rejected"
+    )
+    lines = [reviewed.summary or "(no summary)"]
+    for number, item in enumerate(reviewed.accepted, 1):
+        found = item.discovery
+        label = "verified in a page that was read" if item.status == "verified" else "search excerpt only"
+        lines += [
+            "",
+            f"{number}. {found.headline}",
+            f"   evidence: {label}",
+            f"   kind:     {found.kind}",
+            f"   claim:    {found.claim}",
+            f"   why:      {found.why_interesting}",
+            f'   quote:    "{found.evidence_quote}"',
+            f"   source:   {item.title or '(untitled)'} - {item.url} ({found.source_id})",
+        ]
+    if reviewed.rejected:
+        lines += ["", "Rejected:"]
+        lines += [f"- {item.discovery.headline} ({item.discovery.source_id}): {item.reason}" for item in reviewed.rejected]
+    _print_step(f"DISCOVERIES ({counts})", "\n".join(lines))
 
 
 def _print_tool_result(message: ToolMessage, seconds: float) -> None:
@@ -167,12 +236,12 @@ def _print_trail(trail: ResearchTrail) -> None:
     _print_step("RESEARCH TRAIL", "\n".join(lines))
 
 
-def _print_summary(stats: RunStats, total_seconds: float) -> None:
+def _print_summary(stats: RunStats) -> None:
     _print_step(
         "RUN SUMMARY",
         "\n".join(
             [
-                f"total time:  {total_seconds:.1f} s",
+                f"total time:  {stats.total_seconds:.1f} s",
                 f"model calls: {stats.model_calls} ({stats.model_seconds:.1f} s)",
                 f"tool calls:  {stats.tool_calls} ({stats.tool_seconds:.1f} s)",
                 f"retries:     {stats.retries}",

@@ -351,7 +351,9 @@ def test_parallel_reads_with_blocks_count_exactly(read):
     # Never more than 3 attempted reads, and the count matches what was attempted.
     attempted = [s for s in trail.steps if s.kind == "read" and s.counted]
     assert statuses.count("ok") == len(attempted) == trail.reads_used
-    assert 1 <= trail.reads_used <= MAX_READS
+    # Zero successes is possible: if blocked reads hold every slot at the same moment,
+    # the other reads are refused with "limit_reached" and never attempted.
+    assert 0 <= trail.reads_used <= MAX_READS
     assert all(s.status == "blocked" for s in trail.steps if s.kind == "read" and not s.counted)
     assert len(read.calls) == statuses.count("ok") + statuses.count("blocked")
 
@@ -366,3 +368,43 @@ def test_reads_after_parallel_blocks_get_the_allowance_back(read):
         assert list(pool.map(lambda u: trail.read(u)["status"], urls[:3])) == ["blocked"] * 3
     assert trail.reads_used == 0
     assert [trail.read(u)["status"] for u in urls[3:]] == ["ok"] * 3
+
+
+# --- Source text kept for evidence checks ---
+
+
+def test_search_excerpts_are_kept_per_source(trail):
+    trail.search("q1")
+    trail.search("q2")  # the same results again add no duplicate excerpts
+    source = trail.sources[source_id_for("https://a.com/1")]
+    assert (source.url, source.title, source.excerpts, source.was_read) == ("https://a.com/1", "T", ["e"], False)
+
+
+def test_read_page_text_is_kept(trail):
+    trail.search("q")
+    trail.read("https://a.com/1")
+    source = trail.sources[source_id_for("https://a.com/1")]
+    assert source.page_text == "x" * 1234 and source.was_read
+    assert source.excerpts == ["e"]  # the search excerpt stays too
+
+
+def test_page_text_is_kept_under_the_redirect_target_too(trail, read):
+    read.pages["https://a.com/1"] = {"final_url": "https://c.net/3"}
+    trail.search("q")
+    trail.read("https://a.com/1")
+    assert trail.sources[source_id_for("https://c.net/3")].page_text == "x" * 1234
+
+
+def test_failed_and_blocked_reads_keep_no_page_text(trail, read):
+    read.pages["https://a.com/1"] = {"status": "error", "message": "HTTP 404"}
+    read.pages["https://b.org/2"] = {"status": "blocked", "message": "robots.txt"}
+    trail.search("q")
+    trail.read("https://a.com/1")
+    trail.read("https://b.org/2")
+    assert not any(source.was_read for source in trail.sources.values())
+
+
+def test_limit_message_asks_for_the_report(trail):
+    for i in range(trail.max_searches):
+        trail.search(f"q{i}")
+    assert trail.search("more")["message"].endswith("then hand in your ResearchReport.")

@@ -1,8 +1,8 @@
-﻿# QuestBunny Research Harness
+# QuestBunny Research Harness
 
 A small, local AI research agent for learning how agents work and trying out the research workflow intended for QuestBunny. It is an experiment, separate from the QuestBunny app.
 
-**Current stage (Milestone 2):** one agent with two tools. You give it a query; the model searches the web, reads the most promising pages, may follow links on them to deeper sources, and answers with the source of each discovery. The terminal shows each step and the research trail.
+**Current stage (Milestone 2, Step 4):** one agent with two research tools. You give it a query; the model searches the web, reads the most promising pages, may follow links on them to deeper sources, and hands in a structured report of discoveries. Each discovery carries a quote, and the harness checks every quote against the text the tools actually returned. The terminal shows each step, the checked discoveries and the research trail, and each run is saved as JSON.
 
 ## Setup
 
@@ -51,9 +51,21 @@ This calls Gemini, Tavily and Marginalia and reads real web pages, so it needs k
 .\.venv\Scripts\python.exe -m questbunny_harness "Find something surprising about octopuses"
 ```
 
-The output shows the task, each tool request with its arguments, each tool result and the final answer. Each step shows how long it took, and any Gemini retries are shown as `RETRY` steps. Every run ends with the research trail (each search and page read, and where each read URL was found) and a summary of times and retries. The model's private reasoning is not shown.
+The output shows the task, each tool request with its arguments, each tool result, the report hand-in and the checked discoveries. Each step shows how long it took, and any Gemini retries are shown as `RETRY` steps. Every run ends with the research trail (each search and page read, and where each read URL was found) and a summary of times and retries. The model's private reasoning is not shown.
 
-Exit codes: `0` answered, `1` the run failed or was stopped, `2` bad input or settings.
+Each discovery is shown with its evidence status:
+
+| Status | Meaning |
+|---|---|
+| verified | The quote was found in a page the agent read |
+| search excerpt only | The quote was found only in a short search excerpt |
+| rejected | Unknown source ID, quote not found, quote under 6 words, or a duplicate. Shown with the reason |
+
+Quotes are matched word for word after ignoring case, spacing, quote and dash styles and markdown symbols; `...` may join parts that appear in order. A paraphrase does not count.
+
+Every run, including failed ones, is saved to `runs/<date>_<time>_<query>.json` with the trail, the text each source showed the model, the report and the evidence check, so runs can be compared and re-checked later. `runs/` is ignored by Git.
+
+Exit codes: `0` a report was handed in, `1` the run failed or ended without a report, `2` bad input or settings.
 
 ## Architecture
 
@@ -71,7 +83,11 @@ __main__.py ---> config.py        checks the model name and API key
    |                |                                          --> Marginalia (small web)
    |                +-- read_page ---> trail --> page_reader.py --> the page itself
    |
-   +-----------> trace.py         runs the agent, prints each step, the trail and a summary
+   |                +-- ResearchReport (schemas.py): the final, structured report
+   |
+   +-----------> trace.py         runs the agent, prints each step, then evidence.py checks
+   |                              each quote against the trail's sources
+   +-----------> runs.py          saves the run as JSON
 ```
 
 | File | Responsibility |
@@ -80,16 +96,19 @@ __main__.py ---> config.py        checks the model name and API key
 | `questbunny_harness/config.py` | Loads and checks settings |
 | `questbunny_harness/agent.py` | The only file that configures DeepAgents |
 | `questbunny_harness/prompts.py` | The model's instructions |
-| `questbunny_harness/trail.py` | Per-run leads, search and read limits, the record of each step, and the two tools |
+| `questbunny_harness/trail.py` | Per-run leads, search and read limits, the record of each step, the text each source showed the model, and the two tools |
+| `questbunny_harness/schemas.py` | The `ResearchReport` and `Discovery` schemas |
+| `questbunny_harness/evidence.py` | Checks each discovery's quote against its source, and removes duplicates |
+| `questbunny_harness/runs.py` | Saves each run to `runs/` |
 | `questbunny_harness/web_search.py` | Tavily and Marginalia searches, merged and de-duplicated |
 | `questbunny_harness/page_reader.py` | Safe page fetching and text extraction |
 | `questbunny_harness/trace.py` | Runs the agent and prints the steps |
 | `questbunny_harness/tools.py`, `data/sources.json` | Milestone 1's curated search, kept for reference but no longer given to the agent |
 | `tests/` | Tests, the fake model and the fake research trail |
 
-DeepAgents runs the loop: the model either requests tools or answers. If it requests tools, the harness runs them, adds the results to the conversation and calls the model again. Each run stops after 8 model calls. Each call to Gemini has a 120-second timeout and is tried at most twice.
+DeepAgents runs the loop. The report is passed to DeepAgents as `response_format` using LangChain's `ToolStrategy`: it is offered to the model as a third tool, `ResearchReport`, and the model must call a tool on every turn. When the model calls `search_web` or `read_page`, the harness runs it, adds the result to the conversation and calls the model again. When it calls `ResearchReport`, the arguments are validated against the schema; if they do not fit, the error goes back to the model to fix, otherwise the run ends with the parsed report. Each run stops after 8 model calls. Each call to Gemini has a 120-second timeout and is tried at most twice.
 
-DeepAgents normally adds file tools and a subagent. `agent.py` turns these off, so the model sees only `search_web` and `read_page`.
+DeepAgents normally adds file tools and a subagent. `agent.py` turns these off, so the model sees only `search_web`, `read_page` and `ResearchReport`.
 
 ### Research limits and safety
 
@@ -103,5 +122,6 @@ DeepAgents normally adds file tools and a subagent. `agent.py` turns these off, 
 
 - No seed sites are configured yet, so wide searches use the general web and Marginalia only.
 - PDFs and pages that need JavaScript can't be read.
-- Discoveries are written as plain text: there is no structured output, quote checking or duplicate removal yet.
+- The evidence check confirms that a quote appears in its source, not that the claim fairly sums up the quote; that still needs a reader.
+- If a run reaches the 8-model-call limit before handing in a report, nothing is reported (the trail is still saved).
 - There is no memory between runs.

@@ -38,3 +38,21 @@ class FakeModel(BaseChatModel):
 def tool_request(name: str, args: dict[str, Any], call_id: str = "call_1") -> AIMessage:
     """Build the message a model sends when it wants a tool to run."""
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
+
+
+def discovery(source_id: str, quote: str, **fields: Any) -> dict[str, Any]:
+    """A discovery as the model would send it, with sensible defaults."""
+    return {
+        "headline": "Octopus arms think",
+        "claim": "Much of an octopus's nervous system sits in its arms.",
+        "why_interesting": "It suggests a very different kind of mind.",
+        "kind": "unusual_phenomenon",
+        "source_id": source_id,
+        "evidence_quote": quote,
+        **fields,
+    }
+
+
+def report(*discoveries: dict[str, Any], summary: str = "Here is what I found.", call_id: str = "report") -> AIMessage:
+    """The message a model sends to hand in its ResearchReport."""
+    return tool_request("ResearchReport", {"summary": summary, "discoveries": list(discoveries)}, call_id)

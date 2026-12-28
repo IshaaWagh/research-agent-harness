@@ -38,6 +38,21 @@ class Step:
     source_ids: list[str] = field(default_factory=list)
 
 
+@dataclass
+class Source:
+    """The text the model was shown for one source ID, kept for evidence checks."""
+
+    source_id: str
+    url: str
+    title: str
+    excerpts: list[str] = field(default_factory=list)  # from search results
+    page_text: str = ""  # from a successful read_page
+
+    @property
+    def was_read(self) -> bool:
+        return bool(self.page_text)
+
+
 class ResearchTrail:
     """Tracks one run. Safe to use from tool calls that run at the same time."""
 
@@ -54,6 +69,7 @@ class ResearchTrail:
         self.max_reads = max_reads
         self.leads: dict[str, Lead] = {}  # normalized URL -> lead
         self.steps: list[Step] = []
+        self.sources: dict[str, Source] = {}  # source ID -> text the model saw
         self._read_urls: dict[str, int] = {}  # normalized URL -> step number
         self._searches = 0
         self._reads = 0
@@ -75,6 +91,11 @@ class ResearchTrail:
             step.status = result.get("status", "error")
             step.detail = result.get("message", "") or f"{len(found)} results"
             step.source_ids = [item["source_id"] for item in found]
+            for item in found:
+                source = self._source(item["source_id"], item["url"], item.get("title", ""))
+                excerpt = item.get("excerpt", "")
+                if excerpt and excerpt not in source.excerpts:
+                    source.excerpts.append(excerpt)
             step.new_leads = sum(
                 self._add_lead(item["url"], item["title"], f"search {step.number}") for item in found
             )
@@ -110,6 +131,11 @@ class ResearchTrail:
                 step.detail = result.get("message", "")
             elif step.status == "ok":
                 step.source_ids = [result["source_id"]]
+                # Kept under the requested URL's ID, and the final URL's after a redirect.
+                final_url = result.get("final_url") or url
+                for source_id, source_url in {result["source_id"]: url, source_id_for(final_url): final_url}.items():
+                    source = self._source(source_id, source_url, result.get("title", ""))
+                    source.page_text = result.get("text", "")
                 # A redirect target counts as read too, so it isn't read twice.
                 self._read_urls.setdefault(normalize_url(result.get("final_url") or url), step.number)
                 origin = f"page {result['source_id']}"
@@ -148,6 +174,14 @@ class ResearchTrail:
         step = Step(number=len(self.steps) + 1, kind=kind, target=target, origin=origin)
         self.steps.append(step)
         return step
+
+    def _source(self, source_id: str, url: str, title: str) -> Source:
+        source = self.sources.get(source_id)
+        if source is None:
+            source = self.sources[source_id] = Source(source_id=source_id, url=url, title=title)
+        elif title and not source.title:
+            source.title = title
+        return source
 
     def _add_lead(self, url: str, label: str, found_by: str) -> bool:
         key = normalize_url(url)
@@ -193,7 +227,7 @@ def _limit(kind: str, limit: int) -> dict[str, Any]:
     plural = "searches" if kind == "search" else "page reads"
     return {
         "status": "limit_reached",
-        "message": f"This run's limit of {limit} {plural} has been reached. Work with what has been found so far.",
+        "message": f"This run's limit of {limit} {plural} has been reached. Work with what has been found so far, then hand in your ResearchReport.",
     }
 
 

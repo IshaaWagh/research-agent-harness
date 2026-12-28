@@ -14,3 +14,6 @@ __pycache__/
 
 # Editor extension runtime files (not part of the project)
 .github/modernize/
+
+# Saved research runs (may contain page text from the web)
+runs/

@@ -1,4 +1,4 @@
-﻿"""Tests for timeouts and retries, using the real Gemini library.
+"""Tests for timeouts and retries, using the real Gemini library.
 
 Requests go to a small fake server on this computer, never to Google.
 """
@@ -18,9 +18,11 @@ from questbunny_harness.config import PROVIDER
 FAKE_KEY = "fake-key-that-must-stay-hidden"
 STALL = "stall"
 BUSY = (503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}})
+# The agent must answer by calling the ResearchReport function.
+REPORT_CALL = {"functionCall": {"name": "ResearchReport", "args": {"summary": "Hi", "discoveries": []}}}
 ANSWER = (
     200,
-    {"candidates": [{"content": {"role": "model", "parts": [{"text": "Hi"}]}, "finishReason": "STOP"}]},
+    {"candidates": [{"content": {"role": "model", "parts": [REPORT_CALL]}, "finishReason": "STOP"}]},
 )
 
 
@@ -30,8 +32,9 @@ def gemini(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
             server.requests.append(dict(self.headers))
+            server.bodies.append(json.loads(body))
             reply = server.replies.pop(0) if len(server.replies) > 1 else server.replies[0]
             if reply == STALL:
                 time.sleep(1)  # Longer than the shortened timeout below.
@@ -49,6 +52,7 @@ def gemini(monkeypatch):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.requests = []
+    server.bodies = []
     server.replies = []
     Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{server.server_port}")
@@ -93,7 +97,20 @@ def test_second_attempt_can_succeed(gemini, capsys):
     # The real Gemini library's retry message reaches the trace.
     assert "=== RETRY ===\nGemini request failed (ServerError: 503 UNAVAILABLE" in output
     assert "retries:     1" in output
-    assert "Hi" in output.split("=== FINAL ANSWER")[1]
+    assert "Hi" in output.split("=== DISCOVERIES (0 verified, 0 excerpt only, 0 rejected)")[1]
+
+
+def test_real_gemini_request_offers_the_report_and_requires_a_tool_call(gemini, capsys):
+    gemini.replies = [ANSWER]
+
+    assert cli.main(["hi"]) == 0
+
+    [body] = gemini.bodies
+    declared = {f["name"]: f for tool in body["tools"] for f in tool.get("functionDeclarations", [])}
+    assert {"search_web", "read_page", "ResearchReport"} <= set(declared)
+    discovery = declared["ResearchReport"]["parameters"]["properties"]["discoveries"]["items"]
+    assert "evidence_quote" in discovery["properties"]
+    assert body["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
 
 
 def test_stalled_request_times_out_with_a_clear_message(gemini, short_timeout, capsys):
