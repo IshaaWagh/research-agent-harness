@@ -1,14 +1,19 @@
 """Runs the agent and prints each visible step, with timings and retries.
 
-Only tool requests, tool results, the report and normal reply text are shown.
-Reply text is always read through `.text`, which leaves out any private
+Only tool requests, tool results, the final result and normal reply text are
+shown. Reply text is always read through `.text`, which leaves out any private
 reasoning blocks, so never print a message's raw `.content` for the model here.
+
+The result is never read from the model's reply. The application builds it from
+its own state (`trail.finish_state`), so a run that is cut short still has the
+best valid partial result.
 """
 
 import json
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,8 +22,8 @@ from dataclasses import dataclass
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 
-from questbunny_harness.evidence import ReviewedReport, check_report
-from questbunny_harness.schemas import ResearchReport
+from questbunny_harness.evidence import RejectedDiscovery
+from questbunny_harness.schemas import ResearchResult
 from questbunny_harness.trail import ResearchTrail
 
 MAX_RESULT_CHARS = 2000
@@ -46,18 +51,15 @@ class RunStats:
 
 @dataclass
 class RunResult:
-    """What a finished run produced. `report` is None if no report was handed in."""
+    """What a run produced. `result` is None only when no trail was given."""
 
-    report: ResearchReport | None
-    reviewed: ReviewedReport | None
+    result: ResearchResult | None
     stats: RunStats
 
     @property
     def answered(self) -> bool:
-        return self.report is not None
-
-
-REPORT_TOOL = ResearchReport.__name__
+        """True when the model finished with a validated outline."""
+        return self.result is not None and self.result.status == "complete"
 
 
 def run_with_trace(
@@ -68,19 +70,18 @@ def run_with_trace(
 ) -> RunResult:
     """Run the agent on a task, printing steps as they happen.
 
-    If the agent hands in a report and a trail is given, the report's
-    discoveries are checked against the trail's sources and printed. The trail
-    and a summary of timings and retries are printed at the end, even when the
-    run fails with an error.
+    At the end, even when the run fails with an error, the result (or the best
+    valid partial result), the research trail and a summary of timings and
+    retries are printed.
 
     Args:
         stats: Filled in as the run goes, so the caller still has the timings
             if the run raises an error.
     """
     _print_step("TASK", task)
-    report: ResearchReport | None = None
-    reviewed: ReviewedReport | None = None
     stats = stats if stats is not None else RunStats()
+    if trail is not None:
+        trail.task = task
     started = last_event = _clock()
 
     stream = agent.stream(
@@ -102,33 +103,32 @@ def run_with_trace(
                     elif step == "tools":
                         stats.tool_calls += 1
                         stats.tool_seconds += seconds
-                    update = update or {}
-                    handed_in = update.get("structured_response")
-                    if step == "model" and isinstance(handed_in, ResearchReport):
-                        report = handed_in
                     # Most middleware steps report no messages.
-                    for message in update.get("messages") or []:
+                    for message in (update or {}).get("messages") or []:
                         if step == "model" and isinstance(message, AIMessage):
                             _print_model_message(message, seconds)
-                        elif step == "model" and isinstance(message, ToolMessage) and handed_in is None:
-                            # The report did not fit the schema; the error goes back to the model.
-                            _print_step("REPORT FORMAT ERROR", message.text)
                         elif step == "tools" and isinstance(message, ToolMessage):
                             _print_tool_result(message, seconds)
                         elif step.startswith("ModelCallLimitMiddleware"):
                             _print_step("STOPPED", message.text)
-        if report is not None and trail is not None:
-            reviewed = check_report(report, trail)
-            print_discoveries(reviewed)
-        elif report is not None:
-            _print_step("REPORT", report.model_dump_json(indent=2))
     finally:
         stats.total_seconds = _clock() - started
+        result = None
         if trail is not None:
+            result = trail.finish_state.result
+            if result is None:
+                interrupted = sys.exc_info()[1] is not None
+                result = trail.finish_state.partial(
+                    "The run was interrupted by an error before the model called finish."
+                    if interrupted
+                    else "The run ended before the model called finish (a limit was reached, "
+                    "or a reply had no tool call)."
+                )
+            print_result(result, trail.discoveries.rejected)
             _print_trail(trail)
         _print_summary(stats)
 
-    return RunResult(report=report, reviewed=reviewed, stats=stats)
+    return RunResult(result=result, stats=stats)
 
 
 @contextmanager
@@ -180,39 +180,60 @@ def _print_model_message(message: AIMessage, seconds: float) -> None:
         _print_step(f"MODEL {took}", message.text)
         took = ""  # Show the time once, on the first heading of this reply.
     for call in message.tool_calls:
-        if call["name"] == REPORT_TOOL:
-            count = len(call["args"].get("discoveries") or [])
-            _print_step(f"MODEL hands in {REPORT_TOOL} {took}".rstrip(), f"{count} discoveries")
-        else:
-            arguments = json.dumps(call["args"], ensure_ascii=False)
-            _print_step(f"MODEL requests {call['name']} {took}".rstrip(), f"arguments: {arguments}")
+        arguments = json.dumps(call["args"], ensure_ascii=False)
+        _print_step(f"MODEL requests {call['name']} {took}".rstrip(), f"arguments: {arguments}")
         took = ""
 
 
-def print_discoveries(reviewed: ReviewedReport) -> None:
-    """Print the checked discoveries, then the rejected ones with reasons."""
+def print_result(result: ResearchResult, rejected: list[RejectedDiscovery] | None = None) -> None:
+    """Print the result: outline, discoveries with their evidence, limitations and errors."""
+    rejected = rejected or []
+    verified = sum(d.evidence_status == "verified" for d in result.discoveries)
     counts = (
-        f"{len(reviewed.verified)} verified, {len(reviewed.excerpt_only)} excerpt only, "
-        f"{len(reviewed.rejected)} rejected"
+        f"{verified} verified, {len(result.discoveries) - verified} excerpt only, {len(rejected)} rejected"
     )
-    lines = [reviewed.summary or "(no summary)"]
-    for number, item in enumerate(reviewed.accepted, 1):
-        found = item.discovery
-        label = "verified in a page that was read" if item.status == "verified" else "search excerpt only"
+    lines: list[str] = []
+    outline = result.outline
+    if outline is not None:
+        lines += [f"subject: {outline.subject}", f"angle:   {outline.angle}", f"opening: {outline.opening_section_id}", ""]
+        for number, section in enumerate(outline.sections, 1):
+            after = f", after {', '.join(section.depends_on)}" if section.depends_on else ""
+            lines += [
+                f"{number}. [{section.id}] {section.structure}: {section.purpose}",
+                f"   uses {', '.join(section.discovery_ids) or '(nothing)'}{after}",
+            ]
+        lines.append("")
+    sources = {source.id: source for source in result.sources}
+    for item in result.discoveries:
+        label = "verified in a page that was read" if item.evidence_status == "verified" else "search excerpt only"
+        source = sources.get(item.source_id)
         lines += [
-            "",
-            f"{number}. {found.headline}",
+            f"{item.id}. {item.headline}",
             f"   evidence: {label}",
-            f"   kind:     {found.kind}",
-            f"   claim:    {found.claim}",
-            f"   why:      {found.why_interesting}",
-            f'   quote:    "{found.evidence_quote}"',
-            f"   source:   {item.title or '(untitled)'} - {item.url} ({found.source_id})",
+            f"   kind:     {item.kind}",
+            f"   claim:    {item.claim}",
+            f"   why:      {item.why_interesting}",
+            f'   quote:    "{item.evidence_quote}"',
+            f"   source:   {(source.title if source else '') or '(untitled)'} - {source.url if source else '?'} ({item.source_id})",
         ]
-    if reviewed.rejected:
-        lines += ["", "Rejected:"]
-        lines += [f"- {item.discovery.headline} ({item.discovery.source_id}): {item.reason}" for item in reviewed.rejected]
-    _print_step(f"DISCOVERIES ({counts})", "\n".join(lines))
+        if item.caveat:
+            lines.append(f"   caveat:   {item.caveat}")
+    if not result.discoveries:
+        lines.append("(no discoveries recorded)")
+    if outline is not None:
+        lines += ["", f"takeaway: {outline.conclusion.takeaway}"]
+        lines += [f"uncertain: {text}" for text in outline.conclusion.uncertainties]
+        lines += [f"could enrich {lead.section_id}: {lead.lead} ({lead.why})" for lead in outline.enrichment_leads]
+    if result.unused_discovery_ids and outline is not None:
+        lines.append(f"not used in the outline: {', '.join(result.unused_discovery_ids)}")
+    if result.limitations:
+        lines += ["", "Limitations:", *[f"- {text}" for text in result.limitations]]
+    if result.validation_errors:
+        lines += ["", "Validation errors:", *[f"- {text}" for text in result.validation_errors]]
+    if rejected:
+        lines += ["", "Rejected proposals:"]
+        lines += [f"- {item.discovery.headline} ({item.discovery.source_id}): {item.reason}" for item in rejected]
+    _print_step(f"RESULT: {result.status.upper()} ({counts})", "\n".join(lines))
 
 
 def _print_tool_result(message: ToolMessage, seconds: float) -> None:

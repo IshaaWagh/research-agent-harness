@@ -10,7 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from langchain_core.tools import BaseTool, StructuredTool
+
 from questbunny_harness import page_reader, web_search
+from questbunny_harness.discoveries import DiscoveryStore
+from questbunny_harness.finish import FinishArgs, FinishState
+from questbunny_harness.schemas import Discovery
 from questbunny_harness.web_search import normalize_url, source_id_for
 
 MAX_SEARCHES = 4  # a wide search with seeds costs 2 Tavily credits, so at most 8 a run
@@ -70,6 +75,10 @@ class ResearchTrail:
         self.leads: dict[str, Lead] = {}  # normalized URL -> lead
         self.steps: list[Step] = []
         self.sources: dict[str, Source] = {}  # source ID -> text the model saw
+        self.task = ""  # what the user asked; set when the run starts
+        # Application-owned state that the model's proposals go through.
+        self.discoveries = DiscoveryStore(self.sources)
+        self.finish_state = FinishState(self)
         self._read_urls: dict[str, int] = {}  # normalized URL -> step number
         self._searches = 0
         self._reads = 0
@@ -191,8 +200,9 @@ class ResearchTrail:
         return True
 
 
-def make_tools(trail: ResearchTrail) -> list[Callable[..., dict[str, Any]]]:
-    """The two research tools for one run, both recording into the trail."""
+def make_tools(trail: ResearchTrail) -> list[Callable[..., dict[str, Any]] | BaseTool]:
+    """The tools for one run: two for research, two that hand the model's proposals
+    to the application (record_discovery and finish)."""
 
     def search_web(query: str, site: str = "") -> dict[str, Any]:
         """Search the web for pages about a topic, including small independent sites.
@@ -220,14 +230,62 @@ def make_tools(trail: ResearchTrail) -> list[Callable[..., dict[str, Any]]]:
         """
         return trail.read(url)
 
-    return [search_web, read_page]
+    def record_discovery(
+        headline: str,
+        claim: str,
+        why_interesting: str,
+        kind: str,
+        source_id: str,
+        evidence_quote: str,
+        caveat: str = "",
+    ) -> dict[str, Any]:
+        return trail.discoveries.propose(
+            Discovery(
+                headline=headline,
+                claim=claim,
+                why_interesting=why_interesting,
+                kind=kind,  # type: ignore[arg-type]  # checked by the schema
+                source_id=source_id,
+                evidence_quote=evidence_quote,
+                caveat=caveat,
+            )
+        )
+
+    def finish(**fields: Any) -> dict[str, Any]:
+        return trail.finish_state.submit(FinishArgs(**fields))
+
+    return [
+        search_web,
+        read_page,
+        StructuredTool.from_function(
+            func=record_discovery,
+            name="record_discovery",
+            description=(
+                "Record one discovery. The application checks at once that evidence_quote appears in the "
+                "text returned for source_id, and replies with the discovery's ID (D1, D2, ...) and whether "
+                "it is verified (found in a page you read), excerpt_only (found only in a search excerpt), "
+                "or rejected with the reason. Record a discovery as soon as you find it."
+            ),
+            args_schema=Discovery,
+        ),
+        StructuredTool.from_function(
+            func=finish,
+            name="finish",
+            description=(
+                "Finish the run. Provide an outline that arranges recorded discoveries (by ID) into a "
+                "narrative, or set insufficient_evidence_reason if the evidence cannot support one. The "
+                "application validates the outline and may return errors for you to correct."
+            ),
+            args_schema=FinishArgs,
+        ),
+    ]
 
 
 def _limit(kind: str, limit: int) -> dict[str, Any]:
     plural = "searches" if kind == "search" else "page reads"
     return {
         "status": "limit_reached",
-        "message": f"This run's limit of {limit} {plural} has been reached. Work with what has been found so far, then hand in your ResearchReport.",
+        "message": f"This run's limit of {limit} {plural} has been reached. Work with what has been found so far, record your discoveries, then call finish.",
     }
 
 

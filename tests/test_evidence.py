@@ -1,11 +1,14 @@
-"""Tests for the evidence check: discoveries against the text the tools returned."""
+"""Tests for the evidence check: proposed discoveries against the text the tools returned.
+
+The checks run inside the application's DiscoveryStore, so these tests propose
+discoveries to a store, as the record_discovery tool does."""
 
 import pytest
 from fake_model import discovery
 from pydantic import ValidationError
 
-from questbunny_harness.evidence import check_report, normalize, quote_in, quote_parts
-from questbunny_harness.schemas import MAX_DISCOVERIES, Discovery, ResearchReport
+from questbunny_harness.evidence import normalize, quote_in, quote_parts
+from questbunny_harness.schemas import MAX_DISCOVERIES, Discovery
 from questbunny_harness.trail import ResearchTrail
 
 READ_ID = "W111111"
@@ -31,8 +34,11 @@ def trail_with_sources() -> ResearchTrail:
 
 
 def check(*discoveries):
-    report = ResearchReport(summary="s", discoveries=[Discovery(**d) for d in discoveries])
-    return check_report(report, trail_with_sources())
+    """Propose each discovery in order. Returns the store (accepted, rejected, verified, ...)."""
+    store = trail_with_sources().discoveries
+    for fields in discoveries:
+        store.propose(Discovery(**fields))
+    return store
 
 
 # --- Sorting into verified, excerpt only and rejected ---
@@ -210,7 +216,28 @@ def test_report_rejects_unknown_kinds_and_short_quotes():
         Discovery(**discovery(READ_ID, "too short"))
 
 
-def test_report_limits_the_number_of_discoveries():
-    many = [discovery(READ_ID, "a long enough quote for the schema") for _ in range(MAX_DISCOVERIES + 1)]
-    with pytest.raises(ValidationError):
-        ResearchReport(summary="s", discoveries=many)
+def test_store_stops_at_the_discovery_limit():
+    store = trail_with_sources().discoveries
+    quotes = [
+        "engineers floated the entire lens assembly on a circular trough of mercury",
+        "it also created a new problem: toxicity",
+        "Keepers were constantly exposed to elemental mercury",
+        "elemental mercury, which can lead to poisoning",
+        "By the 1890s, engineers floated the entire lens assembly",
+        "It worked to speed things up, but it also created a new problem",
+    ]
+    claims = [
+        "Lens assemblies floated on a trough of liquid mercury.",
+        "Floating the lens sped the rotation up but brought toxicity.",
+        "Keepers breathed elemental mercury vapour while on watch.",
+        "Mercury exposure could poison the people who tended the light.",
+        "Engineers of the 1890s changed how heavy lenses were turned.",
+        "A faster lens mechanism came with a new health problem.",
+    ]
+    for number, (quote, claim) in enumerate(zip(quotes, claims)):
+        result = store.propose(Discovery(**discovery(READ_ID, quote, claim=claim, headline=f"Headline {number}")))
+        assert result["status"] == "recorded", result
+    assert len(quotes) == MAX_DISCOVERIES
+    seventh = store.propose(Discovery(**discovery(READ_ID, quotes[0], claim="A seventh and entirely different claim.")))
+    assert seventh["status"] == "limit_reached"
+    assert len(store.accepted) == MAX_DISCOVERIES

@@ -9,6 +9,11 @@ OCTOPUS_ID = source_id_for(OCTOPUS_URL)
 EXCERPT = "Two-thirds of an octopus's neurons are in its arms."
 PAGE_TEXT = "The arms can act with some independence from the brain."
 
+# Two distinct discoveries a scripted model can record. D1 is quoted from the page
+# (verified once the page is read); D2 only from the search excerpt.
+PAGE_FIELDS = {"headline": "Arms act alone", "claim": "The arms can move without the brain's direction."}
+EXCERPT_FIELDS = {"headline": "Neurons in the arms", "claim": "Two-thirds of the neurons are in the arms."}
+
 
 class CannedSearch:
     def __init__(self):

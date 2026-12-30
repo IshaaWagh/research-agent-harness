@@ -1,0 +1,193 @@
+"""The end of a run: validating the model's outline and building the result.
+
+The model calls `finish` with an outline (or with `insufficient_evidence_reason`
+when the evidence cannot support a narrative). The application then decides:
+
+- valid outline -> a "complete" result.
+- invalid outline -> the errors go back to the model, which may correct it up to
+  MAX_CORRECTIONS times.
+- still invalid -> a clearly marked "degraded" result that keeps the outline as
+  submitted together with its validation errors (nothing is silently dropped),
+  or "insufficient_evidence" if there are too few supported discoveries.
+- the run ends without `finish` (model-call limit, Gemini outage) -> a "partial"
+  result built from the discoveries recorded so far, never an empty loss.
+
+The result is built from the application's stored discoveries and sources. The
+model's outline only refers to them by ID.
+"""
+
+import threading
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field
+
+from questbunny_harness.outline import validate_outline
+from questbunny_harness.schemas import (
+    MAX_CORRECTIONS,
+    MAX_ENRICHMENT_LEADS,
+    MAX_SECTIONS,
+    MIN_DISCOVERIES_FOR_NARRATIVE,
+    Conclusion,
+    EnrichmentLead,
+    Outline,
+    ResearchResult,
+    ResolvedDiscovery,
+    ResultStatus,
+    Section,
+    SourceRecord,
+)
+
+if TYPE_CHECKING:
+    from questbunny_harness.trail import ResearchTrail
+
+
+class FinishArgs(BaseModel):
+    """The model's input to `finish`. Everything is optional so that the model can also
+    finish with only `insufficient_evidence_reason`."""
+
+    subject: str = Field(default="", max_length=200, description="The conceptual destination of the narrative.")
+    angle: str = Field(default="", max_length=300, description="The particular question or perspective explored.")
+    opening_section_id: str = Field(
+        default="", description="The ID of the first section, which introduces the most compelling discovery."
+    )
+    sections: list[Section] = Field(
+        default_factory=list,
+        max_length=MAX_SECTIONS,
+        description=f"Ordered sections, at most {MAX_SECTIONS}, opening section first. They refer to recorded discoveries by ID.",
+    )
+    conclusion: Conclusion = Field(default_factory=Conclusion, description="The takeaway and what remains uncertain.")
+    enrichment_leads: list[EnrichmentLead] = Field(
+        default_factory=list,
+        max_length=MAX_ENRICHMENT_LEADS,
+        description="Optional investigations that could enrich a section. Never required by a section.",
+    )
+    limitations: list[str] = Field(
+        default_factory=list, max_length=5, description="Honest limits of this research, in plain words."
+    )
+    insufficient_evidence_reason: str = Field(
+        default="",
+        max_length=500,
+        description=(
+            "Only when the recorded evidence cannot support a meaningful narrative: say why. "
+            "Leave the outline fields empty in that case."
+        ),
+    )
+
+
+class FinishState:
+    """Tracks the end of one run. Safe to use from tool calls that run at the same time."""
+
+    def __init__(self, trail: "ResearchTrail"):
+        self._trail = trail
+        self._lock = threading.Lock()
+        self.failures = 0  # outlines rejected by validation so far
+        self.result: ResearchResult | None = None  # set once the model's finish is final
+
+    def submit(self, args: FinishArgs) -> dict[str, Any]:
+        """Handle one call to `finish`. Returns the tool result for the model."""
+        with self._lock:
+            if self.result is not None:
+                return {"status": "already_finished", "message": "The result is already final."}
+
+            reason = args.insufficient_evidence_reason.strip()
+            if reason:
+                self.result = self._build("insufficient_evidence", None, [reason, *args.limitations])
+                return {"status": "finished", "result_status": "insufficient_evidence"}
+
+            outline = Outline(
+                subject=args.subject,
+                angle=args.angle,
+                opening_section_id=args.opening_section_id,
+                sections=args.sections,
+                conclusion=args.conclusion,
+                enrichment_leads=args.enrichment_leads,
+            )
+            check = validate_outline(outline, self._trail.discoveries)
+            if not check.errors:
+                self.result = self._build("complete", outline, [*args.limitations, *check.warnings])
+                return {"status": "finished", "result_status": "complete", "warnings": check.warnings}
+
+            self.failures += 1
+            if self.failures <= MAX_CORRECTIONS:
+                return {
+                    "status": "invalid",
+                    "errors": check.errors,
+                    "corrections_left": MAX_CORRECTIONS - self.failures + 1,
+                    "message": "Fix these errors and call finish again. Record more discoveries or read pages if needed.",
+                }
+
+            enough = len(self._trail.discoveries.accepted) >= MIN_DISCOVERIES_FOR_NARRATIVE
+            note = f"The outline still failed validation after {MAX_CORRECTIONS} corrections; see validationErrors."
+            self.result = self._build(
+                "degraded" if enough else "insufficient_evidence",
+                outline if enough else None,
+                [*args.limitations, note, *check.warnings],
+                errors=check.errors,
+            )
+            return {
+                "status": "finished",
+                "result_status": self.result.status,
+                "errors": check.errors,
+            }
+
+    def partial(self, reason: str) -> ResearchResult:
+        """A result for a run that ended before the model finished, built from what is recorded.
+        Not stored: the model has not finished, so the run's own state is unchanged."""
+        return self._build("partial", None, [reason])
+
+    @property
+    def finished(self) -> bool:
+        return self.result is not None
+
+    def _build(
+        self,
+        status: ResultStatus,
+        outline: Outline | None,
+        limitations: list[str],
+        errors: list[str] | None = None,
+    ) -> ResearchResult:
+        store = self._trail.discoveries
+        accepted = store.accepted
+        rejected = len(store.rejected)
+        notes = list(limitations)
+        if rejected:
+            notes.append(f"{rejected} proposed discoveries were rejected by the evidence check.")
+
+        used = {d for section in outline.sections for d in section.discovery_ids} if outline else set()
+        sources: dict[str, SourceRecord] = {}
+        for item in accepted:
+            source = self._trail.sources[item.discovery.source_id.strip()]
+            sources.setdefault(
+                source.source_id,
+                SourceRecord(
+                    id=source.source_id,
+                    url=source.url,
+                    title=source.title,
+                    domain=(urlparse(source.url).hostname or "").removeprefix("www."),
+                    was_read=source.was_read,
+                ),
+            )
+        return ResearchResult(
+            status=status,
+            query=self._trail.task,
+            outline=outline,
+            discoveries=[
+                ResolvedDiscovery(
+                    id=item.id,
+                    headline=item.discovery.headline,
+                    claim=item.discovery.claim,
+                    why_interesting=item.discovery.why_interesting,
+                    kind=item.discovery.kind,
+                    caveat=item.discovery.caveat,
+                    evidence_quote=item.discovery.evidence_quote,
+                    evidence_status=item.status,
+                    source_id=item.discovery.source_id.strip(),
+                )
+                for item in accepted
+            ],
+            sources=list(sources.values()),
+            unused_discovery_ids=[item.id for item in accepted if item.id not in used],
+            validation_errors=list(errors or []),
+            limitations=notes,
+        )

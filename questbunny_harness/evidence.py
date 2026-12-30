@@ -1,12 +1,12 @@
-"""Checks the agent's discoveries against the text its tools actually returned.
+"""Checks one proposed discovery against the text the agent's tools actually returned.
 
-Each discovery ends up in one of three groups:
+A proposal ends up in one of three states:
 
 - verified: its quote was found in the text of a page the agent read.
 - excerpt_only: its quote was found only in a short search excerpt, so it rests
   on a few sentences, not a page that was read.
-- rejected: unknown source, quote not found, or a duplicate. Rejected
-  discoveries are kept with a reason, so problems stay visible.
+- rejected: unknown source, quote not found, quote too short, or a duplicate. The
+  `DiscoveryStore` keeps rejected proposals with the reason, so problems stay visible.
 
 Quotes are compared after light normalization (case, whitespace, curly quotes,
 dashes, markdown symbols), never by meaning: a paraphrase is not evidence.
@@ -14,17 +14,18 @@ dashes, markdown symbols), never by meaning: a paraphrase is not evidence.
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Literal
+from typing import TYPE_CHECKING
 
-from questbunny_harness.schemas import Discovery, ResearchReport
-from questbunny_harness.trail import ResearchTrail, Source
+from questbunny_harness.schemas import Discovery, EvidenceStatus
+
+if TYPE_CHECKING:
+    from questbunny_harness.trail import Source
 
 MIN_QUOTE_WORDS = 6  # shorter quotes are too easy to find by chance
 SIMILAR_CLAIM_RATIO = 0.9  # claims this alike count as the same discovery
-
-Status = Literal["verified", "excerpt_only"]
 
 _TRANSLATE = str.maketrans({
     "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "`": "'",
@@ -39,8 +40,11 @@ _SPACES = re.compile(r"\s+")
 
 @dataclass
 class CheckedDiscovery:
+    """An accepted discovery, with the ID the application gave it."""
+
+    id: str
     discovery: Discovery
-    status: Status
+    status: EvidenceStatus
     url: str
     title: str
 
@@ -52,35 +56,30 @@ class RejectedDiscovery:
 
 
 @dataclass
-class ReviewedReport:
-    summary: str
-    accepted: list[CheckedDiscovery] = field(default_factory=list)
-    rejected: list[RejectedDiscovery] = field(default_factory=list)
+class Assessment:
+    """The outcome of checking one proposal. Exactly one of `status` and `reason` is set."""
 
-    @property
-    def verified(self) -> list[CheckedDiscovery]:
-        return [item for item in self.accepted if item.status == "verified"]
-
-    @property
-    def excerpt_only(self) -> list[CheckedDiscovery]:
-        return [item for item in self.accepted if item.status == "excerpt_only"]
+    status: EvidenceStatus | None = None
+    reason: str | None = None
+    duplicate_of: CheckedDiscovery | None = None  # set when the reason is a duplicate
 
 
-def check_report(report: ResearchReport, trail: ResearchTrail) -> ReviewedReport:
-    """Sort each discovery into verified, excerpt_only or rejected."""
-    reviewed = ReviewedReport(summary=report.summary)
-    for discovery in report.discoveries:
-        source = trail.sources.get(discovery.source_id.strip())
-        reason = _problem(discovery, source)
-        if reason is None:
-            reason = _duplicate_of(discovery, reviewed.accepted)
-        if reason is not None:
-            reviewed.rejected.append(RejectedDiscovery(discovery, reason))
-            continue
-        assert source is not None
-        status: Status = "verified" if quote_in(discovery.evidence_quote, source.page_text) else "excerpt_only"
-        reviewed.accepted.append(CheckedDiscovery(discovery, status, source.url, source.title))
-    return reviewed
+def assess(discovery: Discovery, source: "Source | None", accepted: Sequence[CheckedDiscovery]) -> Assessment:
+    """Check a proposal against its source and against discoveries already accepted."""
+    reason = _problem(discovery, source)
+    if reason is not None:
+        return Assessment(reason=reason)
+    found = _duplicate_of(discovery, accepted)
+    if found is not None:
+        reason, earlier = found
+        return Assessment(reason=reason, duplicate_of=earlier)
+    assert source is not None
+    return Assessment(status=evidence_status(discovery, source))
+
+
+def evidence_status(discovery: Discovery, source: "Source") -> EvidenceStatus:
+    """verified if the quote is in the page text that was read, otherwise excerpt_only."""
+    return "verified" if quote_in(discovery.evidence_quote, source.page_text) else "excerpt_only"
 
 
 def quote_in(quote: str, text: str) -> bool:
@@ -112,7 +111,7 @@ def normalize(text: str) -> str:
     return _SPACES.sub(" ", text).strip().casefold()
 
 
-def _problem(discovery: Discovery, source: Source | None) -> str | None:
+def _problem(discovery: Discovery, source: "Source | None") -> str | None:
     if source is None:
         return f"Source {discovery.source_id!r} did not come from any search result or page read in this run."
     parts = quote_parts(discovery.evidence_quote)
@@ -125,14 +124,16 @@ def _problem(discovery: Discovery, source: Source | None) -> str | None:
     return None
 
 
-def _duplicate_of(discovery: Discovery, accepted: list[CheckedDiscovery]) -> str | None:
+def _duplicate_of(
+    discovery: Discovery, accepted: Sequence[CheckedDiscovery]
+) -> tuple[str, CheckedDiscovery] | None:
     quote = normalize(discovery.evidence_quote)
     claim = normalize(discovery.claim)
     for earlier in accepted:
         same_source = earlier.discovery.source_id.strip() == discovery.source_id.strip()
         earlier_quote = normalize(earlier.discovery.evidence_quote)
         if same_source and (quote in earlier_quote or earlier_quote in quote):
-            return f"Duplicate of {earlier.discovery.headline!r}: it uses the same quote."
+            return f"Duplicate of {earlier.discovery.headline!r}: it uses the same quote.", earlier
         if SequenceMatcher(None, claim, normalize(earlier.discovery.claim)).ratio() >= SIMILAR_CLAIM_RATIO:
-            return f"Duplicate of {earlier.discovery.headline!r}: it makes the same claim."
+            return f"Duplicate of {earlier.discovery.headline!r}: it makes the same claim.", earlier
     return None

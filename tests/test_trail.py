@@ -253,7 +253,10 @@ def test_summary_shows_the_path(trail, read):
 def test_tools_use_the_trail_and_wrap_for_langchain(trail, search):
     from langchain_core.tools import tool
 
-    search_tool, read_tool = (tool(fn) for fn in make_tools(trail))
+    tools = make_tools(trail)
+    assert [getattr(t, "name", None) or t.__name__ for t in tools] == [
+        "search_web", "read_page", "record_discovery", "finish"]
+    search_tool, read_tool = (tool(fn) for fn in tools[:2])  # the two research tools are plain functions
     assert (search_tool.name, read_tool.name) == ("search_web", "read_page")
     assert set(search_tool.args) == {"query", "site"}
     assert set(read_tool.args) == {"url"}
@@ -404,7 +407,7 @@ def test_failed_and_blocked_reads_keep_no_page_text(trail, read):
     assert not any(source.was_read for source in trail.sources.values())
 
 
-def test_limit_message_asks_for_the_report(trail):
+def test_limit_message_asks_the_model_to_finish(trail):
     for i in range(trail.max_searches):
         trail.search(f"q{i}")
-    assert trail.search("more")["message"].endswith("then hand in your ResearchReport.")
+    assert trail.search("more")["message"].endswith("record your discoveries, then call finish.")

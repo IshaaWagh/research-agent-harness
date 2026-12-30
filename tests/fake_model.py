@@ -13,6 +13,7 @@ class FakeModel(BaseChatModel):
 
     script: list[AIMessage]
     offered_tools: list[list[str]] = Field(default_factory=list)
+    tool_choices: list[Any] = Field(default_factory=list)
     received: list[list[BaseMessage]] = Field(default_factory=list)
 
     @property
@@ -25,6 +26,7 @@ class FakeModel(BaseChatModel):
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeModel":
         self.offered_tools.append([tool.name for tool in tools])
+        self.tool_choices.append(kwargs.get("tool_choice"))
         return self
 
     def _generate(
@@ -41,7 +43,7 @@ def tool_request(name: str, args: dict[str, Any], call_id: str = "call_1") -> AI
 
 
 def discovery(source_id: str, quote: str, **fields: Any) -> dict[str, Any]:
-    """A discovery as the model would send it, with sensible defaults."""
+    """A discovery as the model would propose it, with sensible defaults."""
     return {
         "headline": "Octopus arms think",
         "claim": "Much of an octopus's nervous system sits in its arms.",
@@ -53,6 +55,35 @@ def discovery(source_id: str, quote: str, **fields: Any) -> dict[str, Any]:
     }
 
 
-def report(*discoveries: dict[str, Any], summary: str = "Here is what I found.", call_id: str = "report") -> AIMessage:
-    """The message a model sends to hand in its ResearchReport."""
-    return tool_request("ResearchReport", {"summary": summary, "discoveries": list(discoveries)}, call_id)
+def record(source_id: str, quote: str, call_id: str = "rec", **fields: Any) -> AIMessage:
+    """The message a model sends to record one discovery."""
+    return tool_request("record_discovery", discovery(source_id, quote, **fields), call_id)
+
+
+def section(section_id: str, *discovery_ids: str, **fields: Any) -> dict[str, Any]:
+    """A section as the model would send it."""
+    return {
+        "id": section_id,
+        "purpose": f"Purpose of {section_id}.",
+        "structure": "story",
+        "discovery_ids": list(discovery_ids),
+        "depends_on": [],
+        **fields,
+    }
+
+
+def outline(*sections: dict[str, Any], uncertainties: list[str] | None = None, **fields: Any) -> dict[str, Any]:
+    """The arguments of a finish call. The opening section is the first one unless set."""
+    return {
+        "subject": "How octopuses think",
+        "angle": "Where the thinking happens",
+        "opening_section_id": sections[0]["id"] if sections else "",
+        "sections": list(sections),
+        "conclusion": {"takeaway": "Octopus minds are spread out.", "uncertainties": uncertainties or []},
+        **fields,
+    }
+
+
+def finish(args: dict[str, Any] | None = None, call_id: str = "fin", **fields: Any) -> AIMessage:
+    """The message a model sends to finish. With no outline, finishes with only the given fields."""
+    return tool_request("finish", {**(args or {}), **fields}, call_id)

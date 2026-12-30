@@ -18,11 +18,11 @@ from questbunny_harness.config import PROVIDER
 FAKE_KEY = "fake-key-that-must-stay-hidden"
 STALL = "stall"
 BUSY = (503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}})
-# The agent must answer by calling the ResearchReport function.
-REPORT_CALL = {"functionCall": {"name": "ResearchReport", "args": {"summary": "Hi", "discoveries": []}}}
+# The agent must end by calling the finish function. This one says the evidence is insufficient.
+FINISH_CALL = {"functionCall": {"name": "finish", "args": {"insufficient_evidence_reason": "Hi, nothing to research."}}}
 ANSWER = (
     200,
-    {"candidates": [{"content": {"role": "model", "parts": [REPORT_CALL]}, "finishReason": "STOP"}]},
+    {"candidates": [{"content": {"role": "model", "parts": [FINISH_CALL]}, "finishReason": "STOP"}]},
 )
 
 
@@ -91,25 +91,28 @@ def test_failing_request_is_tried_twice_with_a_120_second_timeout(gemini, capsys
 def test_second_attempt_can_succeed(gemini, capsys):
     gemini.replies = [BUSY, ANSWER]
 
-    assert cli.main(["hi"]) == 0
+    # Exit 1: insufficient evidence is an honest result, but only a complete one exits 0.
+    assert cli.main(["hi"]) == 1
     assert len(gemini.requests) == 2
     output = capsys.readouterr().out
     # The real Gemini library's retry message reaches the trace.
     assert "=== RETRY ===\nGemini request failed (ServerError: 503 UNAVAILABLE" in output
     assert "retries:     1" in output
-    assert "Hi" in output.split("=== DISCOVERIES (0 verified, 0 excerpt only, 0 rejected)")[1]
+    assert "Hi, nothing to research." in output.split("=== RESULT: INSUFFICIENT_EVIDENCE")[1]
 
 
-def test_real_gemini_request_offers_the_report_and_requires_a_tool_call(gemini, capsys):
+def test_real_gemini_request_offers_the_four_tools_and_requires_a_tool_call(gemini, capsys):
     gemini.replies = [ANSWER]
 
-    assert cli.main(["hi"]) == 0
+    cli.main(["hi"])
 
     [body] = gemini.bodies
     declared = {f["name"]: f for tool in body["tools"] for f in tool.get("functionDeclarations", [])}
-    assert {"search_web", "read_page", "ResearchReport"} <= set(declared)
-    discovery = declared["ResearchReport"]["parameters"]["properties"]["discoveries"]["items"]
-    assert "evidence_quote" in discovery["properties"]
+    assert set(declared) == {"search_web", "read_page", "record_discovery", "finish"}
+    assert "evidence_quote" in declared["record_discovery"]["parameters"]["properties"]
+    sections = declared["finish"]["parameters"]["properties"]["sections"]["items"]["properties"]
+    assert {"discovery_ids", "depends_on", "structure"} <= set(sections)
+    assert "insufficient_evidence_reason" in declared["finish"]["parameters"]["properties"]
     assert body["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
 
 

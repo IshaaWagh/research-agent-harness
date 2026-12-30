@@ -11,15 +11,17 @@ from langchain_core.exceptions import ModelError, ModelRateLimitError, ModelTime
 from questbunny_harness.agent import MODEL_MAX_ATTEMPTS, MODEL_TIMEOUT_SECONDS, build_agent
 from questbunny_harness.config import ConfigError, load_settings
 from questbunny_harness.runs import save_run
-from questbunny_harness.trace import RunResult, RunStats, run_with_trace
+from questbunny_harness.schemas import ResearchResult
+from questbunny_harness.trace import RunStats, run_with_trace
 from questbunny_harness.trail import ResearchTrail
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run one research query and return the process exit code.
 
-    0 = a report was handed in, 1 = the run failed or ended without a report,
-    2 = bad input or settings. Every run that starts is saved to the runs folder.
+    0 = the model finished with a validated outline, 1 = the run failed or its result is
+    degraded, partial or insufficient_evidence, 2 = bad input or settings. Every run
+    that starts is saved to the runs folder, with its best valid result.
     """
     parser = argparse.ArgumentParser(
         prog="python -m questbunny_harness",
@@ -48,12 +50,12 @@ def main(argv: list[str] | None = None) -> int:
 
     trail = ResearchTrail()  # one per run: its leads and limits belong to this query only
     stats = RunStats()
-    result = None
+    run = None
     try:
-        result = run_with_trace(build_agent(settings.model, trail), query, trail, stats)
-        outcome = "answered" if result.answered else "no_report"
-        if not result.answered:
-            print("\nThe run ended without a research report.", file=sys.stderr)
+        run = run_with_trace(build_agent(settings.model, trail), query, trail, stats)
+        outcome = run.result.status if run.result else "partial"
+        if not run.answered:
+            print(f"\nThe run did not produce a complete result (status: {outcome}).", file=sys.stderr)
     except (httpx2.TimeoutException, ModelTimeoutError):
         outcome = "error: Gemini timed out"
         print(
@@ -71,11 +73,15 @@ def main(argv: list[str] | None = None) -> int:
         outcome = f"error: model request failed ({error})"
         print(f"\nThe model request failed: {error}", file=sys.stderr)
 
+    # A run that failed still keeps what it found: the best valid partial result.
+    result = run.result if run else trail.finish_state.result or trail.finish_state.partial(f"The run failed: {outcome}")
     _save(query, settings.model, outcome, trail, result, stats)
-    return 0 if outcome == "answered" else 1
+    return 0 if outcome == "complete" else 1
 
 
-def _save(query: str, model: str, outcome: str, trail: ResearchTrail, result: RunResult | None, stats: RunStats) -> None:
+def _save(
+    query: str, model: str, outcome: str, trail: ResearchTrail, result: ResearchResult | None, stats: RunStats
+) -> None:
     """Save the run for later comparison. A failure here never hides the run's result."""
     try:
         path = save_run(
@@ -83,8 +89,7 @@ def _save(query: str, model: str, outcome: str, trail: ResearchTrail, result: Ru
             model=model,
             outcome=outcome,
             trail=trail,
-            report=result.report if result else None,
-            reviewed=result.reviewed if result else None,
+            result=result,
             stats=asdict(stats),
         )
     except OSError as error:

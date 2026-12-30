@@ -3,43 +3,87 @@
 import logging
 
 import pytest
-from fake_model import FakeModel, discovery, report, tool_request
-from fake_research import EXCERPT, OCTOPUS_ID, OCTOPUS_URL, PAGE_TEXT, fake_trail
+from fake_model import FakeModel, finish, outline, record, section, tool_request
+from fake_research import (
+    EXCERPT, EXCERPT_FIELDS, OCTOPUS_ID, OCTOPUS_URL, PAGE_FIELDS, PAGE_TEXT, fake_trail,
+)
 from langchain_core.messages import AIMessage
 
 from questbunny_harness import trace
 from questbunny_harness.agent import MAX_MODEL_CALLS, build_agent
 from questbunny_harness.trace import run_with_trace
 
+SEARCH = tool_request("search_web", {"query": "octopus"}, "s")
+READ = tool_request("read_page", {"url": OCTOPUS_URL}, "r")
+UNCERTAIN = ["The neuron count comes from a search excerpt."]
+
+
+def valid_finish(**fields):
+    return finish(outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=UNCERTAIN, **fields))
+
+
+FULL_RUN = [
+    SEARCH, READ,
+    record(OCTOPUS_ID, PAGE_TEXT, "d1", **PAGE_FIELDS),
+    record(OCTOPUS_ID, EXCERPT, "d2", **EXCERPT_FIELDS),
+    valid_finish(),
+]
+
+
+def end():
+    return finish(insufficient_evidence_reason="Testing.")
+
 
 def run(script, capsys):
     trail = fake_trail()
     result = run_with_trace(build_agent(FakeModel(script=script), trail), "Test task", trail)
-    return result.answered, capsys.readouterr().out
+    return result, capsys.readouterr().out
 
 
 def test_steps_are_shown_in_order(capsys):
-    answered, output = run(
-        [tool_request("search_web", {"query": "octopus"}), report(discovery(OCTOPUS_ID, EXCERPT), summary="Arms think.")],
-        capsys,
-    )
+    result, output = run(FULL_RUN, capsys)
 
-    assert answered is True
+    assert result.answered is True
     expected = [
         "=== TASK ===\nTest task",
         "=== MODEL requests search_web (",
         'arguments: {"query": "octopus"}',
         "=== TOOL RESULT from search_web (",
         "https://en.wikipedia.org/wiki/Octopus",
-        "=== MODEL hands in ResearchReport (",
-        "1 discoveries",
-        "=== DISCOVERIES (0 verified, 1 excerpt only, 0 rejected) ===",
-        "Arms think.",
+        "=== MODEL requests record_discovery (",
+        '"status": "recorded"',
+        "=== MODEL requests finish",
+        '"result_status": "complete"',
+        "=== RESULT: COMPLETE (1 verified, 1 excerpt only, 0 rejected) ===",
         "=== RESEARCH TRAIL ===",
         "=== RUN SUMMARY ===",
     ]
     positions = [output.index(text) for text in expected]
     assert positions == sorted(positions)
+
+
+def test_result_shows_outline_discoveries_evidence_and_limits(capsys):
+    _, output = run(FULL_RUN, capsys)
+    section_text = output.split("=== RESULT: COMPLETE")[1].split("=== RESEARCH TRAIL")[0]
+
+    assert "subject: How octopuses think" in section_text and "opening: s1" in section_text
+    assert "1. [s1] story: Purpose of s1.\n   uses D1" in section_text
+    assert "2. [s2] story: Purpose of s2.\n   uses D2, after s1" in section_text
+    assert "D1. Arms act alone\n   evidence: verified in a page that was read" in section_text
+    assert "D2. Neurons in the arms\n   evidence: search excerpt only" in section_text
+    assert f"source:   Octopus - Wikipedia - {OCTOPUS_URL} ({OCTOPUS_ID})" in section_text
+    assert f'quote:    "{PAGE_TEXT}"' in section_text
+    assert "takeaway: Octopus minds are spread out." in section_text
+    assert f"uncertain: {UNCERTAIN[0]}" in section_text
+    assert "Limitations:\n- Section 's2' rests only on evidence found in search excerpts" in section_text
+
+
+def test_rejected_proposals_are_shown_with_the_reason(capsys):
+    bad = record(OCTOPUS_ID, "a quote that is nowhere in any source text", "bad", headline="Made up")
+    _, output = run([SEARCH, bad, end()], capsys)
+
+    assert "=== RESULT: INSUFFICIENT_EVIDENCE (0 verified, 0 excerpt only, 1 rejected) ===" in output
+    assert "Rejected proposals:\n- Made up (" in output and "was not found in its search excerpts" in output
 
 
 def test_private_reasoning_is_never_shown(capsys):
@@ -49,41 +93,48 @@ def test_private_reasoning_is_never_shown(capsys):
     ]
     request = tool_request("search_web", {"query": "venus"})
     request.content = reasoning
-    answer = report(summary="Visible answer")
-    answer.content = [*reasoning, {"type": "text", "text": "Visible note"}]
+    last = end()
+    last.content = [*reasoning, {"type": "text", "text": "Visible note"}]
 
-    _, output = run([request, answer], capsys)
+    _, output = run([request, last], capsys)
 
-    assert "Visible answer" in output and "Visible note" in output
+    assert "Visible note" in output
     assert "SECRET" not in output
 
 
 def test_tool_error_is_labelled(capsys):
-    _, output = run([tool_request("read_file", {"file_path": "/x"}), report()], capsys)
+    _, output = run([tool_request("read_file", {"file_path": "/x"}), end()], capsys)
     assert "=== TOOL ERROR from read_file (" in output
 
 
-def test_call_limit_is_shown_as_stopped_not_as_an_answer(capsys):
-    script = [
-        tool_request("search_web", {"query": "venus"}, f"call_{i}")
-        for i in range(MAX_MODEL_CALLS)
-    ]
-    answered, output = run(script, capsys)
+def test_call_limit_is_shown_as_stopped_and_gives_a_partial_result(capsys):
+    script = [tool_request("search_web", {"query": "venus"}, f"call_{i}") for i in range(MAX_MODEL_CALLS)]
+    result, output = run(script, capsys)
 
-    assert answered is False
+    assert result.answered is False and result.result.status == "partial"
     assert "=== STOPPED ===" in output
-    assert "=== DISCOVERIES" not in output
+    assert "=== RESULT: PARTIAL (0 verified, 0 excerpt only, 0 rejected) ===" in output
+    assert "The run ended before the model called finish" in output
+
+
+def test_partial_result_keeps_valid_discoveries_when_the_limit_is_hit(capsys):
+    script = [SEARCH, READ, record(OCTOPUS_ID, PAGE_TEXT, "d1", **PAGE_FIELDS)]
+    script += [tool_request("search_web", {"query": f"venus {i}"}, f"c{i}") for i in range(MAX_MODEL_CALLS)]
+    result, output = run(script, capsys)
+
+    assert [d.id for d in result.result.discoveries] == ["D1"]
+    assert "D1. Arms act alone" in output.split("=== RESULT: PARTIAL")[1]
 
 
 def test_empty_reply_is_not_counted_as_an_answer(capsys):
-    answered, output = run([AIMessage("")], capsys)
-    assert answered is False
+    result, output = run([AIMessage("")], capsys)
+    assert result.answered is False
     assert "(the model returned no text)" in output
 
 
 def test_long_results_are_shortened(capsys, monkeypatch):
     monkeypatch.setattr(trace, "MAX_RESULT_CHARS", 50)
-    _, output = run([tool_request("search_web", {"query": "venus"}), report()], capsys)
+    _, output = run([SEARCH, end()], capsys)
     assert "shortened here" in output
 
 
@@ -111,33 +162,29 @@ class SlowModel(FakeModel):
 def test_each_step_and_the_summary_show_timings(capsys, monkeypatch):
     clock = FakeClock()
     monkeypatch.setattr(trace, "_clock", clock)
-    model = SlowModel(
-        script=[tool_request("search_web", {"query": "octopus"}), report()],
-        clock=clock,
-        seconds=[2.5, 4.0],
-    )
+    model = SlowModel(script=[SEARCH, end()], clock=clock, seconds=[2.5, 4.0])
 
     result = run_with_trace(build_agent(model, fake_trail()), "Test task")
     output = capsys.readouterr().out
 
-    assert result.answered is True
+    assert result.result is None  # no trail was given, so there is no application state to build a result from
     assert result.stats.total_seconds == 6.5
     assert "=== MODEL requests search_web (2.5 s) ===" in output
     assert "=== TOOL RESULT from search_web (0.0 s) ===" in output
-    assert "=== MODEL hands in ResearchReport (4.0 s) ===" in output
+    assert "=== MODEL requests finish (4.0 s) ===" in output
     assert (
         "=== RUN SUMMARY ===\n"
         "total time:  6.5 s\n"
         "model calls: 2 (6.5 s)\n"
-        "tool calls:  1 (0.0 s)\n"
+        "tool calls:  2 (0.0 s)\n"  # the search and the finish
         "retries:     0"
     ) in output
 
 
-def test_direct_report_has_no_tool_time(capsys):
-    _, output = run([report()], capsys)
+def test_direct_finish_has_no_tool_time(capsys):
+    _, output = run([end()], capsys)
     assert "model calls: 1 (" in output
-    assert "tool calls:  0 (0.0 s)" in output
+    assert "tool calls:  1 (" in output  # the finish call itself
 
 
 class FailingModel(FakeModel):
@@ -149,6 +196,29 @@ def test_summary_is_printed_even_when_the_run_fails(capsys):
     with pytest.raises(RuntimeError, match="network down"):
         run_with_trace(build_agent(FailingModel(script=[]), fake_trail()), "Test task")
     assert "=== RUN SUMMARY ===" in capsys.readouterr().out
+
+
+class FailsOnTheLastCall(FakeModel):
+    """Answers the scripted calls, then fails, like Gemini going down mid-run."""
+
+    def _generate(self, *args, **kwargs):
+        if len(self.received) >= len(self.script):
+            raise RuntimeError("Gemini unavailable")
+        return super()._generate(*args, **kwargs)
+
+
+def test_a_failure_mid_run_still_prints_the_valid_discoveries_found_so_far(capsys):
+    trail = fake_trail()
+    model = FailsOnTheLastCall(script=[SEARCH, READ, record(OCTOPUS_ID, PAGE_TEXT, "d1", **PAGE_FIELDS)])
+
+    with pytest.raises(RuntimeError, match="Gemini unavailable"):
+        run_with_trace(build_agent(model, trail), "Test task", trail)
+
+    output = capsys.readouterr().out
+    assert "=== RESULT: PARTIAL (1 verified, 0 excerpt only, 0 rejected) ===" in output
+    assert "interrupted by an error before the model called finish" in output
+    assert "D1. Arms act alone" in output
+    assert trail.finish_state.result is None  # the run itself was not finished
 
 
 class RetryLoggingModel(FakeModel):
@@ -165,10 +235,10 @@ class RetryLoggingModel(FakeModel):
 def test_retries_are_shown_counted_and_key_free(capsys, monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "secret-key-123")
 
-    result = run_with_trace(build_agent(RetryLoggingModel(script=[report()]), fake_trail()), "Task")
+    trail = fake_trail()
+    run_with_trace(build_agent(RetryLoggingModel(script=[end()]), trail), "Task", trail)
     output = capsys.readouterr().out
 
-    assert result.answered is True
     assert (
         "=== RETRY ===\nGemini request failed (ServerError: 503 UNAVAILABLE. "
         "key=[REDACTED]). Trying again in 1.23 seconds."
@@ -180,7 +250,7 @@ def test_retries_are_shown_counted_and_key_free(capsys, monkeypatch):
 def test_retry_listener_is_removed_after_the_run(capsys):
     logger = logging.getLogger(trace.GEMINI_RETRY_LOGGER)
     before = (list(logger.handlers), logger.level)
-    run([report()], capsys)
+    run([end()], capsys)
     assert (list(logger.handlers), logger.level) == before
 
 
@@ -188,13 +258,9 @@ def test_unexpected_retry_message_is_shown_as_is():
     assert trace._describe_retry("Something else happened") == "Something else happened"
 
 
-def test_research_trail_is_printed_before_the_summary(capsys):
-    _, output = run(
-        [tool_request("search_web", {"query": "octopus"}, "c1"),
-         tool_request("read_page", {"url": OCTOPUS_URL}, "c2"),
-         report()],
-        capsys,
-    )
+def test_research_trail_is_printed_after_the_result_and_before_the_summary(capsys):
+    _, output = run([SEARCH, READ, end()], capsys)
+    assert output.index("=== RESULT:") < output.index("=== RESEARCH TRAIL ===") < output.index("=== RUN SUMMARY")
     trail_section = output.split("=== RESEARCH TRAIL ===")[1].split("=== RUN SUMMARY")[0]
     assert "1. search 'octopus': ok, 1 results" in trail_section
     assert f"2. read {OCTOPUS_URL} (from search 1)" in trail_section
@@ -202,7 +268,7 @@ def test_research_trail_is_printed_before_the_summary(capsys):
 
 
 def test_empty_trail_is_reported(capsys):
-    _, output = run([report()], capsys)
+    _, output = run([end()], capsys)
     assert "=== RESEARCH TRAIL ===\n(no searches or page reads)" in output
 
 
@@ -213,42 +279,23 @@ def test_trail_is_printed_even_when_the_run_fails(capsys):
     assert "=== RESEARCH TRAIL ===" in capsys.readouterr().out
 
 
-def test_discoveries_are_printed_with_their_evidence_status(capsys):
-    _, output = run(
-        [tool_request("search_web", {"query": "octopus"}, "c1"),
-         tool_request("read_page", {"url": OCTOPUS_URL}, "c2"),
-         report(
-             discovery(OCTOPUS_ID, PAGE_TEXT, headline="Arms act alone"),
-             discovery(OCTOPUS_ID, EXCERPT, headline="Neurons in arms", claim="Most neurons are in the arms."),
-             discovery("W000000", "words that nobody ever wrote anywhere at all", headline="Made up"),
-         )],
-        capsys,
-    )
-    section = output.split("=== DISCOVERIES (1 verified, 1 excerpt only, 1 rejected) ===")[1]
-    section = section.split("=== RESEARCH TRAIL")[0]
-    assert "1. Arms act alone\n   evidence: verified in a page that was read" in section
-    assert "2. Neurons in arms\n   evidence: search excerpt only" in section
-    assert f"   source:   Octopus - Wikipedia - {OCTOPUS_URL} ({OCTOPUS_ID})" in section
-    assert f'   quote:    "{PAGE_TEXT}"' in section
-    assert "Rejected:\n- Made up (W000000): Source 'W000000' did not come from any search result" in section
-
-
-def test_report_format_error_is_shown(capsys):
-    bad = report(discovery(OCTOPUS_ID, EXCERPT, kind="gossip"), call_id="bad")
-    answered, output = run([bad, report()], capsys)
-    assert answered is True
-    assert "=== REPORT FORMAT ERROR ===" in output
-
-
-def test_plain_text_reply_is_shown_but_is_not_an_answer(capsys):
-    answered, output = run([AIMessage("Just text")], capsys)
-    assert answered is False
-    assert "=== MODEL (" in output and "Just text" in output
-    assert "=== DISCOVERIES" not in output
-
-
 def test_stats_passed_in_are_filled_even_when_the_run_fails(capsys):
     stats = trace.RunStats()
     with pytest.raises(RuntimeError):
         run_with_trace(build_agent(FailingModel(script=[]), fake_trail()), "Task", stats=stats)
     assert stats.total_seconds >= 0 and stats.model_calls == 0
+
+
+def test_the_task_is_recorded_on_the_trail_for_the_result(capsys):
+    result, _ = run([end()], capsys)
+    assert result.result.query == "Test task"
+
+
+def test_degraded_result_is_labelled_with_its_validation_errors(capsys):
+    bad = [finish(outline(section("s1", "D1"), section("s2", "D9")), call_id=f"f{n}") for n in range(3)]
+    result, output = run([SEARCH, READ, record(OCTOPUS_ID, PAGE_TEXT, "d1", **PAGE_FIELDS),
+                          record(OCTOPUS_ID, EXCERPT, "d2", **EXCERPT_FIELDS), *bad], capsys)
+
+    assert result.result.status == "degraded" and result.answered is False
+    assert "=== RESULT: DEGRADED (" in output
+    assert "Validation errors:\n- Section 's2' refers to unknown discovery 'D9'" in output
