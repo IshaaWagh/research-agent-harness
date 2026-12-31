@@ -11,7 +11,7 @@ from questbunny_harness.agent import FINISH_TOOL, MAX_MODEL_CALLS, RECORD_TOOL, 
 from questbunny_harness.prompts import SYSTEM_PROMPT
 from questbunny_harness.trail import MAX_SEARCHES
 
-TOOLS = ["search_web", "read_page", RECORD_TOOL, FINISH_TOOL]
+TOOLS = ["record_plan", "search_web", "search_scholarly", "read_page", RECORD_TOOL, FINISH_TOOL]
 
 
 def end():
@@ -108,7 +108,7 @@ def test_model_receives_our_system_prompt_and_the_task():
     assert user.text == "Find something odd"
 
 
-def test_only_the_research_tools_and_the_two_handoff_tools_are_offered():
+def test_only_the_research_tools_and_the_three_handoff_tools_are_offered():
     model, _, _ = run([tool_request("search_web", {"query": "venus"}), end()])
 
     assert model.offered_tools == [TOOLS, TOOLS]
@@ -156,12 +156,12 @@ def test_looping_model_is_stopped_and_searches_stay_within_the_limit():
 
 def test_parallel_tool_calls_in_one_reply_respect_the_limit():
     many = AIMessage(content="", tool_calls=[
-        {"name": "search_web", "args": {"query": f"q{i}"}, "id": f"c{i}"} for i in range(6)
+        {"name": "search_web", "args": {"query": f"q{i}"}, "id": f"c{i}"} for i in range(10)
     ])
     _, state, trail = run([many, end()])
 
     statuses = [json.loads(m.content)["status"] for m in tool_messages(state["messages"])]
-    assert sorted(statuses) == ["limit_reached"] * 2 + ["ok"] * 4
+    assert sorted(statuses) == ["limit_reached"] * 2 + ["ok"] * 8
     assert trail.searches_used == MAX_SEARCHES
 
 

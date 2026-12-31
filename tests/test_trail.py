@@ -6,8 +6,19 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from questbunny_harness.trail import MAX_READS, MAX_SEARCHES, ResearchTrail, make_tools
+from questbunny_harness import trail as trail_module
+from questbunny_harness.trail import make_tools
 from questbunny_harness.web_search import source_id_for
+
+# These tests exercise limit handling with small limits; the real defaults are checked once below.
+MAX_SEARCHES, MAX_READS = 4, 3
+
+
+def ResearchTrail(*args, **kwargs):  # noqa: N802 - stands in for the class
+    if not args:
+        kwargs.setdefault("max_searches", MAX_SEARCHES)
+        kwargs.setdefault("max_reads", MAX_READS)
+    return trail_module.ResearchTrail(*args, **kwargs)
 
 
 def result(url, title="T"):
@@ -66,7 +77,7 @@ def trail(search, read):
 
 
 def test_defaults_match_the_agreed_limits():
-    assert (MAX_SEARCHES, MAX_READS) == (4, 3)
+    assert (trail_module.MAX_SEARCHES, trail_module.MAX_READS) == (8, 6)
 
 
 def test_search_results_become_leads(trail, search):
@@ -255,11 +266,11 @@ def test_tools_use_the_trail_and_wrap_for_langchain(trail, search):
 
     tools = make_tools(trail)
     assert [getattr(t, "name", None) or t.__name__ for t in tools] == [
-        "search_web", "read_page", "record_discovery", "finish"]
-    search_tool, read_tool = (tool(fn) for fn in tools[:2])  # the two research tools are plain functions
+        "record_plan", "search_web", "search_scholarly", "read_page", "record_discovery", "finish"]
+    search_tool, read_tool = (tool(fn) for fn in (tools[1], tools[3]))  # the two research tools are plain functions
     assert (search_tool.name, read_tool.name) == ("search_web", "read_page")
-    assert set(search_tool.args) == {"query", "site"}
-    assert set(read_tool.args) == {"url"}
+    assert set(search_tool.args) == {"query", "site", "reason"}
+    assert set(read_tool.args) == {"url", "reason"}
 
     search_tool.invoke({"query": "lighthouses"})
     assert read_tool.invoke({"url": "https://a.com/1"})["status"] == "ok"
@@ -411,3 +422,57 @@ def test_limit_message_asks_the_model_to_finish(trail):
     for i in range(trail.max_searches):
         trail.search(f"q{i}")
     assert trail.search("more")["message"].endswith("record your discoveries, then call finish.")
+
+# --- Budget: duplicate searches, reasons, unseen terms, source cap ---
+
+
+def test_a_near_duplicate_search_is_refused_and_not_counted(search, read):
+    trail = trail_module.ResearchTrail(search_fn=search, read_fn=read)
+    assert trail.search("history of lighthouse keepers")["status"] == "ok"
+    again = trail.search("lighthouse keepers history")
+    assert again["status"] == "duplicate" and "search 1" in again["message"]
+    assert trail.searches_used == 1 and len(search.calls) == 1
+    step = trail.steps[-1]
+    assert (step.status, step.counted) == ("duplicate", False)
+    assert "(not counted)" in "\n".join(trail.summary())
+
+
+def test_the_same_query_on_another_site_is_not_a_duplicate(search, read):
+    trail = trail_module.ResearchTrail(search_fn=search, read_fn=read)
+    trail.search("lighthouse keepers")
+    assert trail.search("lighthouse keepers", site="gwern.net")["status"] == "ok"
+
+
+def test_reasons_are_recorded_and_shown(search, read):
+    trail = trail_module.ResearchTrail(search_fn=search, read_fn=read)
+    trail.search("octopus", reason="Start with the plain topic")
+    trail.read("https://a.com/1", reason="Look for the original source")
+    assert [s.reason for s in trail.steps] == ["Start with the plain topic", "Look for the original source"]
+    assert "[why: Look for the original source]" in "\n".join(trail.summary())
+
+
+def test_long_reasons_are_trimmed(search, read):
+    trail = trail_module.ResearchTrail(search_fn=search, read_fn=read)
+    trail.search("octopus", reason="x" * 1000)
+    assert len(trail.steps[0].reason) == trail_module.MAX_REASON_CHARS
+
+
+def test_query_terms_that_no_result_showed_are_recorded(search, read):
+    trail = trail_module.ResearchTrail(search_fn=search, read_fn=read)
+    trail.task = "lighthouses"
+    trail.search("lighthouses")
+    assert trail.steps[0].unseen_terms == []  # the first query has nothing to be unseen against
+    trail.search("Griffith lamp oil")
+    assert trail.steps[1].unseen_terms == ["griffith"]
+    assert "terms not seen in earlier results: griffith" in "\n".join(trail.summary())
+
+
+def test_the_source_limit_trims_new_sources(read):
+    from questbunny_harness.budget import Budget, Limits
+
+    urls = [f"https://s{i}.org/p" for i in range(5)]
+    budget = Budget(Limits(max_sources=3))
+    trail = trail_module.ResearchTrail(search_fn=FakeSearch(urls), read_fn=read, budget=budget)
+    out = trail.search("anything")
+    assert len(out["results"]) == 3 and "limit of 3 sources" in out["sources_note"]
+    assert len(trail.sources) == 3

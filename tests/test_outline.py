@@ -160,7 +160,7 @@ def test_excerpt_only_evidence_needs_uncertainties_and_warns():
     result = check(args)
     assert result.errors == [
         "conclusion.uncertainties is empty, but the outline uses discoveries whose evidence is "
-        "excerpt-only or that carry a caveat (D3). Name what remains uncertain."
+        "abstract-only, excerpt-only or that carry a caveat (D3). Name what remains uncertain."
     ]
     assert result.warnings == ["Section 's2' rests only on evidence found in search excerpts, not in pages that were read."]
 

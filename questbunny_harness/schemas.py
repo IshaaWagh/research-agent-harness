@@ -2,7 +2,7 @@
 
 There are two kinds of models here:
 
-- Proposals the model makes through tools: `Discovery` (record_discovery) and
+- Proposals the model makes through tools: `Plan` (record_plan), `Discovery` (record_discovery) and
   the outline pieces (finish). Their field descriptions are sent to the model as
   part of each tool's schema, so they are written as instructions to it.
 - The result the application builds and owns: `ResearchResult`. Discoveries in it
@@ -15,7 +15,7 @@ Python code and the model's tool inputs use snake_case. Serialized output
 
 from typing import Literal
 
-from pydantic import AliasGenerator, BaseModel, ConfigDict, Field
+from pydantic import AliasGenerator, BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 DiscoveryKind = Literal[
@@ -40,12 +40,16 @@ SectionStructure = Literal[
     "open_question",
 ]
 
-EvidenceStatus = Literal["verified", "excerpt_only"]
+# verified: quoted from a page that was read. abstract_only: from a paper's abstract, so
+# it is what the study reports, not a checked paper. excerpt_only: from a search excerpt.
+EvidenceStatus = Literal["verified", "abstract_only", "excerpt_only"]
 
 # complete: validated outline. degraded: the outline still failed validation after
 # the allowed corrections. insufficient_evidence: not enough supported material
 # for a narrative. partial: the run ended before the model finished.
 ResultStatus = Literal["complete", "degraded", "insufficient_evidence", "partial"]
+
+NO_CAVEAT = frozenset({"", "none", "no", "n/a", "na", "null", "nil", "-", "no caveat", "no caveats", "none known"})
 
 MAX_DISCOVERIES = 6
 MIN_DISCOVERIES_FOR_NARRATIVE = 2
@@ -96,8 +100,18 @@ class Discovery(ContractModel):
     caveat: str = Field(
         default="",
         max_length=300,
-        description="Optional. Any doubt, limit or disagreement a reader should know about this claim.",
+        description=(
+            "Optional. Any doubt, limit or disagreement a reader should know about this claim. "
+            "Leave it empty if there is none."
+        ),
     )
+
+    @field_validator("caveat")
+    @classmethod
+    def _no_empty_caveats(cls, value: str) -> str:
+        """Models sometimes write "None" instead of leaving this empty; that is not a caveat."""
+        value = value.strip()
+        return "" if value.rstrip(".").strip().lower() in NO_CAVEAT else value
 
 
 class Section(ContractModel):
@@ -130,7 +144,7 @@ class Conclusion(ContractModel):
         max_length=5,
         description=(
             "What remains uncertain or unsupported. Required whenever a section relies on "
-            "excerpt-only evidence or on a discovery that has a caveat."
+            "abstract-only or excerpt-only evidence, or on a discovery that has a caveat."
         ),
     )
 
@@ -172,6 +186,7 @@ class SourceRecord(ContractModel):
     title: str
     domain: str
     was_read: bool
+    citation: str = ""  # authors, year and journal, for papers from scholarly search
 
 
 class ResolvedDiscovery(ContractModel):
@@ -188,11 +203,70 @@ class ResolvedDiscovery(ContractModel):
     source_id: str
 
 
+SourceType = Literal["general_web", "niche_site", "scholarly", "archive"]
+
+MAX_PLAN_REVISIONS = 2  # after the first plan, the model may revise it this many times
+
+
+class Plan(ContractModel):
+    """The model's plan for the investigation, recorded before it searches (record_plan)."""
+
+    understanding: str = Field(
+        min_length=20,
+        max_length=500,
+        description=(
+            "In your own words: what the user is curious about, and what a curious reader would most "
+            "want to find out. Look past the obvious definition."
+        ),
+    )
+    tags: list[str] = Field(
+        min_length=1,
+        max_length=6,
+        description="Short lowercase topic tags for this curiosity, such as 'maritime history'.",
+    )
+    search_intent: str = Field(
+        min_length=5,
+        max_length=200,
+        description="What the searching is for, such as 'find little-known stories and primary sources'.",
+    )
+    angles: list[str] = Field(
+        min_length=1,
+        max_length=4,
+        description="Distinct angles or questions to investigate, each specific enough to search for.",
+    )
+    seeking: list[DiscoveryKind] = Field(
+        min_length=1,
+        max_length=5,
+        description="The kinds of discoveries worth looking for here, most promising first.",
+    )
+    source_types: list[SourceType] = Field(
+        min_length=1,
+        max_length=4,
+        description=(
+            "Where good material is likely to be: general_web, niche_site (small independent sites and "
+            "specialist blogs), scholarly or archive."
+        ),
+    )
+
+    @field_validator("tags", "angles")
+    @classmethod
+    def _clean(cls, values: list[str], info) -> list[str]:
+        """Trim, drop blanks and repeats (ignoring case); tags are also lowercased."""
+        kept: dict[str, str] = {}
+        for value in (" ".join(v.split()) for v in values):
+            if value:
+                kept.setdefault(value.lower(), value.lower() if info.field_name == "tags" else value)
+        if not kept:
+            raise ValueError("give at least one that is not blank")
+        return list(kept.values())
+
+
 class ResearchResult(ContractModel):
     """The structured result of a run."""
 
     status: ResultStatus
     query: str
+    plan: Plan | None = None
     outline: Outline | None
     discoveries: list[ResolvedDiscovery]
     sources: list[SourceRecord]

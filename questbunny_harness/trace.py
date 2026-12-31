@@ -27,10 +27,16 @@ from questbunny_harness.schemas import ResearchResult
 from questbunny_harness.trail import ResearchTrail
 
 MAX_RESULT_CHARS = 2000
+EVIDENCE_LABELS = {
+    "verified": "verified in a page that was read",
+    "abstract_only": "paper abstract only",
+    "excerpt_only": "search excerpt only",
+}
 MAX_RETRY_REASON_CHARS = 300
 
 # The Gemini library logs a message here just before it retries a request.
 GEMINI_RETRY_LOGGER = "google_genai._api_client"
+HARNESS_RETRY_LOGGER = "questbunny_harness.agent"  # the same, for the waits on a busy Gemini (503)
 _RETRY_MESSAGE = re.compile(r"Retrying .+? in (?P<wait>[\d.]+) seconds as it raised (?P<reason>.+)", re.S)
 
 # A function so tests can replace the clock.
@@ -109,7 +115,7 @@ def run_with_trace(
                             _print_model_message(message, seconds)
                         elif step == "tools" and isinstance(message, ToolMessage):
                             _print_tool_result(message, seconds)
-                        elif step.startswith("ModelCallLimitMiddleware"):
+                        elif step.startswith("ModelCallLimitMiddleware") or message.additional_kwargs.get("budget_stop"):
                             _print_step("STOPPED", message.text)
     finally:
         stats.total_seconds = _clock() - started
@@ -118,39 +124,45 @@ def run_with_trace(
             result = trail.finish_state.result
             if result is None:
                 interrupted = sys.exc_info()[1] is not None
-                result = trail.finish_state.partial(
-                    "The run was interrupted by an error before the model called finish."
-                    if interrupted
-                    else "The run ended before the model called finish (a limit was reached, "
-                    "or a reply had no tool call)."
-                )
+                limit = trail.budget.exhausted_reason()
+                if interrupted:
+                    why = "The run was interrupted by an error before the model called finish."
+                elif limit:
+                    why = f"The run ended before the model called finish: the {limit} was reached."
+                else:
+                    why = "The run ended before the model called finish (a reply had no tool call)."
+                result = trail.finish_state.partial(why)
             print_result(result, trail.discoveries.rejected)
             _print_trail(trail)
-        _print_summary(stats)
+        _print_summary(stats, trail)
 
     return RunResult(result=result, stats=stats)
 
 
 @contextmanager
 def _show_gemini_retries(stats: RunStats) -> Iterator[None]:
-    """Print a RETRY step whenever the Gemini library retries a request."""
+    """Print a RETRY step whenever the Gemini library or the harness retries a request."""
 
     class RetryHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            stats.retries += 1
-            _print_step("RETRY", _describe_retry(record.getMessage()))
+            message = record.getMessage()
+            retrying = not message.startswith("Not retrying")
+            stats.retries += retrying
+            _print_step("RETRY" if retrying else "NO RETRY", _describe_retry(message))
 
-    logger = logging.getLogger(GEMINI_RETRY_LOGGER)
     handler = RetryHandler(level=logging.INFO)
-    previous_level = logger.level
-    logger.addHandler(handler)
-    if not logger.isEnabledFor(logging.INFO):
-        logger.setLevel(logging.INFO)
+    loggers = [logging.getLogger(name) for name in (GEMINI_RETRY_LOGGER, HARNESS_RETRY_LOGGER)]
+    previous_levels = [logger.level for logger in loggers]
+    for logger in loggers:
+        logger.addHandler(handler)
+        if not logger.isEnabledFor(logging.INFO):
+            logger.setLevel(logging.INFO)
     try:
         yield
     finally:
-        logger.removeHandler(handler)
-        logger.setLevel(previous_level)
+        for logger, level in zip(loggers, previous_levels):
+            logger.removeHandler(handler)
+            logger.setLevel(level)
 
 
 def _describe_retry(message: str) -> str:
@@ -189,10 +201,23 @@ def print_result(result: ResearchResult, rejected: list[RejectedDiscovery] | Non
     """Print the result: outline, discoveries with their evidence, limitations and errors."""
     rejected = rejected or []
     verified = sum(d.evidence_status == "verified" for d in result.discoveries)
+    abstracts = sum(d.evidence_status == "abstract_only" for d in result.discoveries)
     counts = (
-        f"{verified} verified, {len(result.discoveries) - verified} excerpt only, {len(rejected)} rejected"
+        f"{verified} verified, "
+        + (f"{abstracts} abstract only, " if abstracts else "")
+        + f"{len(result.discoveries) - verified - abstracts} excerpt only, {len(rejected)} rejected"
     )
     lines: list[str] = []
+    plan = result.plan
+    if plan is not None:
+        lines += [
+            f"plan:    {plan.understanding}",
+            f"tags:    {', '.join(plan.tags)}",
+            f"intent:  {plan.search_intent}",
+            f"angles:  {'; '.join(plan.angles)}",
+            f"seeking: {', '.join(plan.seeking)} (from {', '.join(plan.source_types)})",
+            "",
+        ]
     outline = result.outline
     if outline is not None:
         lines += [f"subject: {outline.subject}", f"angle:   {outline.angle}", f"opening: {outline.opening_section_id}", ""]
@@ -205,7 +230,7 @@ def print_result(result: ResearchResult, rejected: list[RejectedDiscovery] | Non
         lines.append("")
     sources = {source.id: source for source in result.sources}
     for item in result.discoveries:
-        label = "verified in a page that was read" if item.evidence_status == "verified" else "search excerpt only"
+        label = EVIDENCE_LABELS[item.evidence_status]
         source = sources.get(item.source_id)
         lines += [
             f"{item.id}. {item.headline}",
@@ -216,6 +241,8 @@ def print_result(result: ResearchResult, rejected: list[RejectedDiscovery] | Non
             f'   quote:    "{item.evidence_quote}"',
             f"   source:   {(source.title if source else '') or '(untitled)'} - {source.url if source else '?'} ({item.source_id})",
         ]
+        if source and source.citation:
+            lines.append(f"   paper:    {source.citation}")
         if item.caveat:
             lines.append(f"   caveat:   {item.caveat}")
     if not result.discoveries:
@@ -257,7 +284,8 @@ def _print_trail(trail: ResearchTrail) -> None:
     _print_step("RESEARCH TRAIL", "\n".join(lines))
 
 
-def _print_summary(stats: RunStats) -> None:
+def _print_summary(stats: RunStats, trail: ResearchTrail | None = None) -> None:
+    budget_lines = _budget_lines(trail) if trail is not None else []
     _print_step(
         "RUN SUMMARY",
         "\n".join(
@@ -266,9 +294,25 @@ def _print_summary(stats: RunStats) -> None:
                 f"model calls: {stats.model_calls} ({stats.model_seconds:.1f} s)",
                 f"tool calls:  {stats.tool_calls} ({stats.tool_seconds:.1f} s)",
                 f"retries:     {stats.retries}",
+                *budget_lines,
             ]
         ),
     )
+
+
+def _budget_lines(trail: ResearchTrail) -> list[str]:
+    snap, limits = trail.budget.snapshot(), trail.budget.limits
+    lines = [
+        f"budget:      {snap['model_calls']} of {limits.max_model_calls} model calls, "
+        f"{snap['seconds']:.0f} of {limits.max_seconds:.0f} s"
+    ]
+    if snap["input_tokens"] is not None:
+        lines.append(f"tokens:      {snap['input_tokens']} in, {snap['output_tokens']} out")
+    if snap["wrap_up"]:
+        lines.append(f"wrap-up:     {snap['wrap_up']}")
+    if snap["stopped"]:
+        lines.append(f"stopped:     {snap['stopped']}")
+    return lines
 
 
 def _took(seconds: float) -> str:

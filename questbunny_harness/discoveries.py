@@ -22,6 +22,10 @@ EXCERPT_ONLY_HINT = (
     "The quote was found only in a search excerpt. Read the page with read_page to "
     "verify it; it is then marked verified automatically."
 )
+ABSTRACT_ONLY_HINT = (
+    "The quote comes from the paper's abstract, so present it as what the study reports. If the "
+    "search result gave an open_access_url, reading it may show more."
+)
 REJECTED_HINT = (
     "Not recorded. Fix the quote (copy the words exactly), use the right source_id, "
     "read the page to find better evidence, or drop this discovery."
@@ -76,6 +80,8 @@ class DiscoveryStore:
             }
             if item.status == "excerpt_only":
                 result["message"] = EXCERPT_ONLY_HINT
+            elif item.status == "abstract_only":
+                result["message"] = ABSTRACT_ONLY_HINT
             return result
 
     @property

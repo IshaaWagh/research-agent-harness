@@ -97,14 +97,18 @@ def validate_outline(outline: Outline, store: DiscoveryStore) -> Validation:
             result.warnings.append(
                 f"{label} rests only on evidence found in search excerpts, not in pages that were read."
             )
+        elif "abstract_only" in statuses and "verified" not in statuses:
+            result.warnings.append(
+                f"{label} rests on paper abstracts, which report a study's findings; the papers were not read."
+            )
 
     weak = sorted(
-        d for d in used if accepted[d].status == "excerpt_only" or accepted[d].discovery.caveat.strip()
+        d for d in used if accepted[d].status != "verified" or accepted[d].discovery.caveat.strip()
     )
     if weak and not [u for u in outline.conclusion.uncertainties if u.strip()]:
         errors.append(
             "conclusion.uncertainties is empty, but the outline uses discoveries whose evidence is "
-            f"excerpt-only or that carry a caveat ({', '.join(weak)}). Name what remains uncertain."
+            f"abstract-only, excerpt-only or that carry a caveat ({', '.join(weak)}). Name what remains uncertain."
         )
 
     for lead in outline.enrichment_leads:

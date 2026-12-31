@@ -153,6 +153,10 @@ class FinishState:
         notes = list(limitations)
         if rejected:
             notes.append(f"{rejected} proposed discoveries were rejected by the evidence check.")
+        if self._trail.require_plan and self._trail.plan is None:
+            notes.append("No research plan was recorded.")
+        if self._trail.budget.wrap_up:
+            notes.append(f"Research ended early: the {self._trail.budget.wrap_up} ran low and the model was asked to finish.")
 
         used = {d for section in outline.sections for d in section.discovery_ids} if outline else set()
         sources: dict[str, SourceRecord] = {}
@@ -166,11 +170,13 @@ class FinishState:
                     title=source.title,
                     domain=(urlparse(source.url).hostname or "").removeprefix("www."),
                     was_read=source.was_read,
+                    citation=source.citation,
                 ),
             )
         return ResearchResult(
             status=status,
             query=self._trail.task,
+            plan=self._trail.plan,
             outline=outline,
             discoveries=[
                 ResolvedDiscovery(

@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from fake_model import FakeModel, finish, outline, record, section, tool_request
+from fake_model import FakeModel, finish, outline, plan, record, section, tool_request
 from fake_research import EXCERPT, EXCERPT_FIELDS, OCTOPUS_ID, OCTOPUS_URL, PAGE_FIELDS, PAGE_TEXT, fake_trail
 from langchain_core.exceptions import ModelError, ModelRateLimitError
 from langchain_core.messages import AIMessage
@@ -16,6 +16,7 @@ from questbunny_harness.schemas import ResearchResult
 from questbunny_harness.trace import RunResult
 
 FULL_RUN = [
+    plan(),
     tool_request("search_web", {"query": "octopus"}, "s"),
     tool_request("read_page", {"url": OCTOPUS_URL}, "r"),
     record(OCTOPUS_ID, PAGE_TEXT, "d1", **PAGE_FIELDS),
@@ -70,6 +71,8 @@ def test_query_runs_the_agent_and_prints_the_trace(monkeypatch, capsys):
     assert "fake-key" not in output
     assert trails[0].searches_used == 1
     assert "=== RESEARCH TRAIL ===" in output
+    assert trails[0].require_plan  # the command line always asks for a plan
+    assert "tags:    octopus, animal minds" in output
 
     [saved] = saved_runs()
     assert f"Run saved to {saved}" in output
@@ -77,7 +80,7 @@ def test_query_runs_the_agent_and_prints_the_trace(monkeypatch, capsys):
     assert (record_["task"], record_["model"], record_["outcome"]) == ("Surprise me about octopuses", DEFAULT_MODEL, "complete")
     assert record_["result"]["status"] == "complete" and record_["result"]["query"] == "Surprise me about octopuses"
     assert [d["status"] for d in record_["discoveries"]["accepted"]] == ["verified", "excerpt_only"]
-    assert record_["stats"]["model_calls"] == 5
+    assert record_["stats"]["model_calls"] == 6
     assert "fake-key" not in saved.read_text(encoding="utf-8")
 
 
@@ -133,7 +136,7 @@ class GeminiDownAtTheEnd(FakeModel):
 
 
 def test_gemini_failing_mid_run_saves_the_valid_discoveries_found_so_far(monkeypatch, capsys):
-    model = GeminiDownAtTheEnd(script=FULL_RUN[:3])  # search, read, record D1; then the outage
+    model = GeminiDownAtTheEnd(script=FULL_RUN[:4])  # plan, search, read, record D1; then the outage
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
     monkeypatch.setattr(cli, "build_agent", lambda m, trail: build_agent(model, trail))
     monkeypatch.setattr(cli, "ResearchTrail", fake_trail)
@@ -147,6 +150,7 @@ def test_gemini_failing_mid_run_saves_the_valid_discoveries_found_so_far(monkeyp
     record_ = json.loads(saved.read_text(encoding="utf-8"))
     assert record_["outcome"].startswith("error: model request failed")
     assert [d["id"] for d in record_["result"]["discoveries"]] == ["D1"]
+    assert record_["result"]["plan"]["searchIntent"]  # the plan survives the outage too
     assert record_["result"]["discoveries"][0]["evidenceStatus"] == "verified"
 
 

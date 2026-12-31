@@ -55,6 +55,19 @@ def discovery(source_id: str, quote: str, **fields: Any) -> dict[str, Any]:
     }
 
 
+def plan(call_id: str = "plan", **fields: Any) -> AIMessage:
+    """The message a model sends to record its plan."""
+    return tool_request("record_plan", {
+        "understanding": "How an animal with no central command makes decisions.",
+        "tags": ["octopus", "animal minds"],
+        "search_intent": "find surprising findings with primary sources",
+        "angles": ["What can an arm do on its own?"],
+        "seeking": ["unusual_phenomenon"],
+        "source_types": ["scholarly", "niche_site"],
+        **fields,
+    }, call_id)
+
+
 def record(source_id: str, quote: str, call_id: str = "rec", **fields: Any) -> AIMessage:
     """The message a model sends to record one discovery."""
     return tool_request("record_discovery", discovery(source_id, quote, **fields), call_id)

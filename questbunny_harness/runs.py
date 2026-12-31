@@ -46,6 +46,7 @@ def save_run(
         "finished_at": now.isoformat(timespec="seconds"),
         "outcome": outcome,
         "stats": stats,
+        "budget": trail.budget.snapshot(),
         "trail": {
             "steps": [asdict(step) for step in trail.steps],
             "searches_used": trail.searches_used,

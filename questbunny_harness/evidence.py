@@ -3,6 +3,8 @@
 A proposal ends up in one of three states:
 
 - verified: its quote was found in the text of a page the agent read.
+- abstract_only: its quote was found in a paper's abstract, so it is what the study
+  reports, not something checked in the paper itself.
 - excerpt_only: its quote was found only in a short search excerpt, so it rests
   on a few sentences, not a page that was read.
 - rejected: unknown source, quote not found, quote too short, or a duplicate. The
@@ -78,8 +80,10 @@ def assess(discovery: Discovery, source: "Source | None", accepted: Sequence[Che
 
 
 def evidence_status(discovery: Discovery, source: "Source") -> EvidenceStatus:
-    """verified if the quote is in the page text that was read, otherwise excerpt_only."""
-    return "verified" if quote_in(discovery.evidence_quote, source.page_text) else "excerpt_only"
+    """Where the quote was found, strongest first: a page that was read, an abstract, an excerpt."""
+    if quote_in(discovery.evidence_quote, source.page_text):
+        return "verified"
+    return "abstract_only" if quote_in(discovery.evidence_quote, source.abstract) else "excerpt_only"
 
 
 def quote_in(quote: str, text: str) -> bool:
@@ -117,9 +121,10 @@ def _problem(discovery: Discovery, source: "Source | None") -> str | None:
     parts = quote_parts(discovery.evidence_quote)
     if sum(len(part.split()) for part in parts) < MIN_QUOTE_WORDS:
         return f"The quote is shorter than {MIN_QUOTE_WORDS} words, too short to show where it came from."
-    texts = [source.page_text, *source.excerpts]
+    texts = [source.page_text, source.abstract, *source.excerpts]
     if not any(quote_in(discovery.evidence_quote, text) for text in texts):
-        where = "the page that was read or its search excerpts" if source.was_read else "its search excerpts"
+        short = "its abstract" if source.abstract else "its search excerpts"
+        where = f"the page that was read or {short}" if source.was_read else short
         return f"The quote was not found in {where} for {source.source_id}."
     return None
 

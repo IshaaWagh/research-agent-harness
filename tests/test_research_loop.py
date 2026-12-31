@@ -148,14 +148,82 @@ def test_run_cut_off_by_the_call_limit_keeps_its_valid_discoveries():
     assert partial.status == "partial" and [d.id for d in partial.discoveries] == ["D1"]
 
 
-def test_a_reply_that_finishes_and_also_records_still_ends_the_run_cleanly():
+def test_a_finish_in_the_same_reply_as_a_record_is_deferred_to_the_next_turn():
     late = record(OCTOPUS_ID, "The arms can act with some independence", claim="Arms have some independence.").tool_calls[0]["args"]
+    final = outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=UNCERTAIN)
     both = AIMessage(content="", tool_calls=[
-        {"name": FINISH_TOOL, "args": outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=UNCERTAIN), "id": "f"},
+        {"name": FINISH_TOOL, "args": final, "id": "f"},
         {"name": RECORD_TOOL, "args": late, "id": "late"},
     ])
-    model, _, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, both])
+    again = AIMessage(content="", tool_calls=[{"name": FINISH_TOOL, "args": final, "id": "f2"}])
+    model, state, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, both, again])
 
+    result = trail.finish_state.result
+    assert result.status == "complete"
+    assert {"D1", "D2"} <= {d.id for d in result.discoveries}
+    assert len(model.received) == 6  # none after the finish was accepted
+    assert trail.finish_state.failures == 0  # the deferred finish was never validated early
+
+
+# --- Budget behaviour inside the loop ---
+
+
+def budget_trail(**limits):
+    from questbunny_harness.budget import Budget, Limits
+
+    clock = type("Clock", (), {"now": 0.0, "__call__": lambda self: self.now})()
+    budget = Budget(Limits(**limits), clock=clock)
+    return fake_trail(budget=budget), clock
+
+
+def other_search(n):
+    return tool_request("search_web", {"query": f"octopus topic{n} unique{n}"}, f"s{n}")
+
+
+def test_near_the_call_limit_only_record_and_finish_are_offered_with_a_notice():
+    trail, _ = budget_trail(max_model_calls=6, reserve_calls=3)
+    script = [SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID]
+    model, _, trail = run(script, trail)
+
+    offered = model.offered_tools
+    assert "search_web" in offered[0] and "search_web" in offered[2]
+    assert all(set(names) <= {RECORD_TOOL, FINISH_TOOL} for names in offered[3:]) and offered[3]
+    # the notice reaches the model only from the wrap-up turn
+    assert "is nearly used up" not in str(model.received[2][0].content)
+    assert "is nearly used up" in str(model.received[3][0].content)
+    assert trail.budget.wrap_up and "model-call budget" in trail.budget.wrap_up
     assert trail.finish_state.result.status == "complete"
-    assert {"D1", "D2"} <= {d.id for d in trail.finish_state.result.discoveries}
-    assert len(model.received) == 5  # no model call after the finish was accepted
+    assert any("ended early" in text for text in trail.finish_state.result.limitations)
+
+
+def test_a_run_past_its_time_limit_stops_with_a_partial_result_that_keeps_discoveries():
+    trail, clock = budget_trail(max_seconds=300.0, reserve_seconds=60.0)
+
+    class Slow(FakeModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            clock.now += 400  # each call takes longer than the whole budget
+            return super()._generate(messages, stop, run_manager, **kwargs)
+
+    model = Slow(script=[SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID])
+    state = build_agent(model, trail).invoke({"messages": [{"role": "user", "content": "octopus"}]})
+
+    assert len(model.received) == 1  # stopped before a second call
+    assert trail.budget.stopped and "time limit" in trail.budget.stopped
+    assert state["messages"][-1].additional_kwargs.get("budget_stop") is True
+    assert trail.finish_state.result is None
+    assert trail.finish_state.partial(trail.budget.exhausted_reason()).status == "partial"
+
+
+def test_token_usage_is_counted_from_the_models_replies():
+    trail, _ = budget_trail()
+    replies = [SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID]
+    for reply in replies:
+        reply.usage_metadata = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110}
+    _, _, trail = run(replies, trail)
+    assert (trail.budget.input_tokens, trail.budget.output_tokens) == (500, 50)
+    assert trail.budget.snapshot()["input_tokens"] == 500
+
+
+def test_runs_without_a_budget_argument_use_the_default_limits():
+    trail = fake_trail()
+    assert trail.budget.limits.max_model_calls == MAX_MODEL_CALLS == 20

@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from questbunny_harness.budget import Limits
+
 # The agent's tool restrictions are registered for this provider only.
 PROVIDER = "google_genai"
 DEFAULT_MODEL = f"{PROVIDER}:gemini-3.6-flash"
@@ -25,6 +27,7 @@ class Settings:
     """
 
     model: str
+    limits: Limits = Limits()
 
 
 def load_settings() -> Settings:
@@ -48,4 +51,32 @@ def load_settings() -> Settings:
             "Gemini API key from https://aistudio.google.com/api-keys"
         )
 
-    return Settings(model=model)
+    return Settings(model=model, limits=_load_limits())
+
+
+# env variable -> (Limits field, type)
+LIMIT_VARIABLES = {
+    "QUESTBUNNY_MAX_SEARCHES": ("max_searches", int),
+    "QUESTBUNNY_MAX_READS": ("max_reads", int),
+    "QUESTBUNNY_MAX_MODEL_CALLS": ("max_model_calls", int),
+    "QUESTBUNNY_MAX_SECONDS": ("max_seconds", float),
+    "QUESTBUNNY_MAX_SOURCES": ("max_sources", int),
+    "QUESTBUNNY_MAX_TOKENS": ("max_tokens", int),
+}
+
+
+def _load_limits() -> Limits:
+    """Limits from optional QUESTBUNNY_MAX_* variables; unset ones keep their defaults."""
+    values = {}
+    for variable, (field, kind) in LIMIT_VARIABLES.items():
+        raw = os.environ.get(variable, "").strip()
+        if not raw:
+            continue
+        try:
+            values[field] = kind(raw)
+        except ValueError:
+            raise ConfigError(f"{variable} is {raw!r}, but it must be a number.") from None
+    try:
+        return Limits(**values)
+    except ValueError as error:
+        raise ConfigError(f"Invalid limits: {error}") from None

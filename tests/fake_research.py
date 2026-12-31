@@ -60,5 +60,5 @@ class CannedRead:
         }
 
 
-def fake_trail() -> ResearchTrail:
-    return ResearchTrail(search_fn=CannedSearch(), read_fn=CannedRead())
+def fake_trail(budget=None, **kwargs) -> ResearchTrail:
+    return ResearchTrail(search_fn=CannedSearch(), read_fn=CannedRead(), budget=budget, **kwargs)

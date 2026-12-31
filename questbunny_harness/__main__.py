@@ -13,6 +13,8 @@ from questbunny_harness.config import ConfigError, load_settings
 from questbunny_harness.runs import save_run
 from questbunny_harness.schemas import ResearchResult
 from questbunny_harness.trace import RunStats, run_with_trace
+from questbunny_harness.budget import Budget
+from questbunny_harness.rate_limits import rate_limit
 from questbunny_harness.trail import ResearchTrail
 
 
@@ -48,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    trail = ResearchTrail()  # one per run: its leads and limits belong to this query only
+    trail = ResearchTrail(budget=Budget(settings.limits), require_plan=True)  # one per run: its leads and limits belong to this query only
     stats = RunStats()
     run = None
     try:
@@ -67,8 +69,16 @@ def main(argv: list[str] | None = None) -> int:
         outcome = f"error: could not connect to Gemini ({error})"
         print(f"\nCould not connect to Gemini: {error}", file=sys.stderr)
     except ModelRateLimitError as error:
-        outcome = "error: rate limit reached"
-        print(f"\nRate limit reached. Wait a little and try again.\n{error}", file=sys.stderr)
+        if rate_limit(error).daily:
+            outcome = "error: daily quota used up"
+            print(
+                f"\nToday's Gemini quota for {settings.model} is used up. Try again tomorrow, set another "
+                f"model in QUESTBUNNY_MODEL, or enable billing.\n{error}",
+                file=sys.stderr,
+            )
+        else:
+            outcome = "error: rate limit reached"
+            print(f"\nRate limit reached. Wait a little and try again.\n{error}", file=sys.stderr)
     except ModelError as error:
         outcome = f"error: model request failed ({error})"
         print(f"\nThe model request failed: {error}", file=sys.stderr)

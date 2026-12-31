@@ -264,7 +264,7 @@ def test_research_trail_is_printed_after_the_result_and_before_the_summary(capsy
     trail_section = output.split("=== RESEARCH TRAIL ===")[1].split("=== RUN SUMMARY")[0]
     assert "1. search 'octopus': ok, 1 results" in trail_section
     assert f"2. read {OCTOPUS_URL} (from search 1)" in trail_section
-    assert "searches used: 1 of 4, page reads used: 1 of 3, leads known: 2" in trail_section
+    assert "searches used: 1 of 8, page reads used: 1 of 6, leads known: 2" in trail_section
 
 
 def test_empty_trail_is_reported(capsys):
