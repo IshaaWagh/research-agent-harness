@@ -10,6 +10,7 @@ from langchain_core.exceptions import ModelError, ModelRateLimitError, ModelTime
 
 from questbunny_harness.agent import MODEL_MAX_ATTEMPTS, MODEL_TIMEOUT_SECONDS, build_agent
 from questbunny_harness.config import ConfigError, load_settings
+from questbunny_harness.resume import LATEST, ResumeError, load_run, restore
 from questbunny_harness.runs import save_run
 from questbunny_harness.schemas import ResearchResult
 from questbunny_harness.trace import RunStats, run_with_trace
@@ -29,9 +30,19 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m questbunny_harness",
         description="Run the QuestBunny research agent on one query and show each step.",
     )
-    parser.add_argument("query", help="what to research, in quotes")
-    query = parser.parse_args(argv).query.strip()
-    if not query:
+    parser.add_argument("query", nargs="?", help="what to research, in quotes")
+    parser.add_argument(
+        "--resume",
+        nargs="?",
+        const=LATEST,
+        metavar="RUN_FILE",
+        help="continue a run that stopped early: a file from the runs folder, or nothing for the latest one",
+    )
+    arguments = parser.parse_args(argv)
+    query = (arguments.query or "").strip()
+    if arguments.resume and query:
+        parser.error("give a query or --resume, not both")
+    if not arguments.resume and not query:
         parser.error("the query is empty")
 
     # Some Windows terminals cannot show every character; avoid crashing on them.
@@ -51,6 +62,15 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     trail = ResearchTrail(budget=Budget(settings.limits), require_plan=True)  # one per run: its leads and limits belong to this query only
+    if arguments.resume:
+        try:
+            path, record = load_run(arguments.resume)
+            restore(record, trail)
+        except ResumeError as error:
+            print(f"Cannot resume: {error}", file=sys.stderr)
+            return 2
+        trail.resumed_from = path.name
+        query = trail.task
     stats = RunStats()
     run = None
     try:
@@ -106,6 +126,8 @@ def _save(
         print(f"\nWarning: the run could not be saved ({error}).", file=sys.stderr)
         return
     print(f"\nRun saved to {path}")
+    if result is not None and result.status == "partial" and trail.sources:
+        print("To continue it later: python -m questbunny_harness --resume")
 
 
 if __name__ == "__main__":

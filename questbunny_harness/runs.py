@@ -45,6 +45,7 @@ def save_run(
         "model": model,
         "finished_at": now.isoformat(timespec="seconds"),
         "outcome": outcome,
+        "resumed_from": trail.resumed_from or None,
         "stats": stats,
         "budget": trail.budget.snapshot(),
         "trail": {
@@ -52,6 +53,8 @@ def save_run(
             "searches_used": trail.searches_used,
             "reads_used": trail.reads_used,
             "leads_known": len(trail.leads),
+            "leads": [asdict(lead) for lead in trail.leads.values()],
+            "plan_revisions": trail.plan_revisions,
         },
         "sources": {source_id: asdict(source) for source_id, source in trail.sources.items()},
         "discoveries": _discoveries(trail),

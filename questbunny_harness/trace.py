@@ -85,13 +85,19 @@ def run_with_trace(
             if the run raises an error.
     """
     _print_step("TASK", task)
+    if trail is not None and trail.resumed_from:
+        _print_step(
+            "RESUMED",
+            f"continuing {trail.resumed_from}: {len(trail.discoveries.accepted)} discoveries kept, "
+            f"{trail.searches_used} searches and {trail.reads_used} page reads already used",
+        )
     stats = stats if stats is not None else RunStats()
     if trail is not None:
         trail.task = task
     started = last_event = _clock()
 
     stream = agent.stream(
-        {"messages": [{"role": "user", "content": task}]},
+        {"messages": [{"role": "user", "content": (trail.briefing if trail else "") or task}]},
         stream_mode="updates",  # one event after each step of the loop
         version="v2",
     )

@@ -54,6 +54,16 @@ This calls Gemini, Tavily, Marginalia and OpenAlex and reads real web pages, so 
 
 The output shows the task, each tool request with its arguments, each tool result, and at the end the **result**, the research trail and a summary of times and retries. Each step shows how long it took, and Gemini retries are shown as `RETRY` steps. The model's private reasoning is not shown.
 
+### Resuming a run that stopped
+
+If a run stops early (Gemini is busy, the quota is used up), continue it instead of starting again:
+
+```powershell
+.venv\Scripts\python.exe -m questbunny_harness --resume
+```
+
+This picks the newest unfinished run; to choose one, give its file: `--resume runs\<file>.json`. The plan, sources and discoveries are kept (each discovery's evidence is checked again), and searches and page reads already used still count. Model calls and time start fresh. It works on a different model or day, and the result is saved as a new file.
+
 ### The result
 
 The result is built by the application from its own state, never copied from the model's reply. It has a `status`:
@@ -132,11 +142,12 @@ __main__.py ---> config.py        checks the model name and API key
 | `questbunny_harness/scholarly_search.py` | OpenAlex search: papers with their abstracts and citations |
 | `questbunny_harness/page_reader.py` | Safe page fetching and text extraction |
 | `questbunny_harness/trace.py` | Runs the agent and prints the steps and the result |
+| `questbunny_harness/resume.py` | Continues a saved run that stopped before it finished |
 | `questbunny_harness/runs.py` | Saves each run to `runs/` |
 | `questbunny_harness/tools.py`, `data/sources.json` | Milestone 1's curated search, kept for reference but no longer given to the agent |
 | `tests/` | Tests, the fake model and the fake research trail |
 
-DeepAgents runs the loop. A small middleware (`ResearchLoopMiddleware` in `agent.py`) forces the model to call a tool on every turn and ends the loop as soon as the application accepts `finish`, so no model call is wasted after the result is final. When the model calls `search_web` or `read_page`, the harness runs it, adds the result to the conversation and calls the model again. Tool arguments that do not fit a tool's schema are returned to the model as an error. Each run is bounded by a budget (below). Each call to Gemini has a 120-second timeout and is tried at most twice. The exception is a 503 (Gemini is overloaded): the harness then waits 10, 20 and 40 seconds between up to 4 attempts. A per-minute rate limit (429) is waited out for as long as Gemini asks, up to 3 times per call; a used-up daily quota ends the run at once. The harness does not start a retry that cannot fit in the run's time limit, and it shortens a retry's timeout to the time left.
+DeepAgents runs the loop. A small middleware (`ResearchLoopMiddleware` in `agent.py`) forces the model to call a tool on every turn and ends the loop as soon as the application accepts `finish`, so no model call is wasted after the result is final. When the model calls `search_web` or `read_page`, the harness runs it, adds the result to the conversation and calls the model again. Tool arguments that do not fit a tool's schema are returned to the model as an error. Each run is bounded by a budget (below). Each call to Gemini has a 120-second timeout and is tried at most twice. The exception is a 503 (Gemini is overloaded): the harness then waits 10, 20 and 40 seconds between up to 4 attempts. A per-minute rate limit (429) is waited out for as long as Gemini asks, up to 3 times per call; a used-up daily quota ends the run at once. If a timeout comes when there is too little time for the usual second attempt, it is retried once with the time that remains. The harness does not start a retry that cannot fit in the run's time limit, and it shortens a retry's timeout to the time left.
 
 DeepAgents normally adds file tools and a subagent. `agent.py` turns these off, so the model sees only `record_plan`, `search_web`, `search_scholarly`, `read_page`, `record_discovery` and `finish`.
 

@@ -8,9 +8,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
+import httpx2
 import pytest
 from deepagents import ProviderProfile, register_provider_profile
-from google.genai.errors import ClientError
+from google.genai.errors import ClientError, ServerError
 
 from questbunny_harness import __main__ as cli
 from questbunny_harness import agent
@@ -18,6 +19,7 @@ from questbunny_harness import budget as budget_module
 from questbunny_harness.agent import BUSY_WAITS, MODEL_MAX_ATTEMPTS, MODEL_TIMEOUT_SECONDS
 from questbunny_harness.config import PROVIDER
 from questbunny_harness.rate_limits import RateLimit, rate_limit
+from questbunny_harness.trail import ResearchTrail
 
 FAKE_KEY = "fake-key-that-must-stay-hidden"
 STALL = "stall"
@@ -307,3 +309,55 @@ def test_busy_and_rate_limit_waits_are_counted_separately(gemini, waits):
 @pytest.mark.parametrize("error", [ValueError("x"), ClientError(429, {}), ClientError(429, {"error": {"details": "odd"}})])
 def test_an_unclear_rate_limit_error_is_read_safely(error):
     assert rate_limit(error) == RateLimit(daily=False, wait=None)
+
+
+# --- A timeout late in the run ---
+
+
+def test_a_late_timeout_is_retried_once_to_finish(gemini, waits, monkeypatch, capsys):
+    monkeypatch.setenv("QUESTBUNNY_MAX_SECONDS", "130")  # wrap-up starts at 10 s, after the first wait
+    gemini.replies = [BUSY, LATE, ANSWER]
+    cli.main(["hi"])
+    assert waits == [10, 1] and len(gemini.requests) == 3
+    names = {f["name"] for t in gemini.bodies[2]["tools"] for f in t["functionDeclarations"]}
+    assert names == {"record_discovery", "finish"}
+    assert "=== RESULT: INSUFFICIENT_EVIDENCE" in capsys.readouterr().out
+
+
+def test_a_second_late_timeout_ends_the_run(gemini, waits, monkeypatch, capsys):
+    monkeypatch.setenv("QUESTBUNNY_MAX_SECONDS", "130")
+    gemini.replies = [BUSY, LATE]
+    assert cli.main(["hi"]) == 1
+    assert waits == [10, 1] and len(gemini.requests) == 3
+    assert "=== RESULT: PARTIAL" in capsys.readouterr().out
+
+
+def test_an_early_timeout_is_left_to_the_library(gemini, waits):
+    gemini.replies = [BUSY, LATE]  # plenty of time left, so the library makes its usual two attempts
+    cli.main(["hi"])
+    assert waits == [10] and len(gemini.requests) == 3
+
+
+def test_a_dropped_slow_connection_late_in_the_run_is_retried_too(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(agent, "_sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    budget = budget_module.Budget(budget_module.Limits(max_seconds=200.0), clock=lambda: clock[0])
+    budget.start()
+
+    class Request:
+        tools, system_message, model_settings = [], None, {}
+
+        def override(self, **changes):
+            return self
+
+    replies = [ServerError(503, {}), httpx2.ReadTimeout("slow"), "answer"]
+
+    def handler(request):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    middleware = agent.ResearchLoopMiddleware(ResearchTrail(budget=budget))
+    assert middleware._call_with_waits(Request(), handler) == "answer"
+    assert clock[0] == 11

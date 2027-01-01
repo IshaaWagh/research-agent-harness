@@ -3,6 +3,7 @@
 import logging
 import time
 
+import httpx2
 from deepagents import (
     FilesystemMiddleware,
     GeneralPurposeSubagentProfile,
@@ -15,7 +16,7 @@ from deepagents import (
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain.agents.middleware.types import AgentMiddleware, hook_config
 from google.genai.errors import ServerError
-from langchain_core.exceptions import ModelRateLimitError
+from langchain_core.exceptions import ModelRateLimitError, ModelTimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.graph.state import CompiledStateGraph
@@ -37,6 +38,8 @@ MODEL_MAX_ATTEMPTS = 2
 # library would: up to 4 attempts, with these waits (seconds) between them.
 BUSY_STATUS = 503
 BUSY_WAITS = (10, 20, 40)
+TIMEOUT_STATUS = 504
+TIMEOUT_WAIT = 1
 # A per-minute rate limit (429) comes with the time to wait; a daily one is not retried.
 RATE_LIMIT_WAITS = 3  # at most this many per model call
 DEFAULT_RATE_LIMIT_WAIT = 60  # seconds, if Gemini does not say
@@ -106,22 +109,32 @@ class ResearchLoopMiddleware(AgentMiddleware):
         """Call the model, waiting and trying again while the run's time limit allows it.
 
         Two errors are waited out: Gemini being overloaded (503) and its per-minute
-        rate limit (429). A used-up daily quota is raised at once.
+        rate limit (429). A used-up daily quota is raised at once. A timeout is
+        normally retried by the library; when too little time was left to allow that,
+        it is retried here once, with whatever time remains.
         """
         limit = self._budget.limits.max_seconds
-        busy, limited = 0, 0  # how often each error has been seen on this call
+        busy, limited, timed_out = 0, 0, 0  # how often each error was waited out on this call
         while True:
             # Checked on every attempt: waiting may have used up the research time.
             reason = self._budget.wrap_up_reason()
             attempt = _wrap_up(request, reason) if reason else request
-            left = limit - self._budget.elapsed if busy or limited else None
+            left = limit - self._budget.elapsed if busy or limited or timed_out else None
             try:
                 return handler(_with_http_options(attempt, left))
-            except ServerError as error:
-                if error.code != BUSY_STATUS or busy == len(BUSY_WAITS):
+            except (ServerError, httpx2.TimeoutException, ModelTimeoutError) as error:
+                code = getattr(error, "code", None)
+                if code == BUSY_STATUS and busy < len(BUSY_WAITS):
+                    wait = BUSY_WAITS[busy]
+                    busy += 1
+                elif (code == TIMEOUT_STATUS or not isinstance(error, ServerError)) and (
+                    not timed_out and _library_attempts(left) == 1
+                ):
+                    wait = TIMEOUT_WAIT
+                    timed_out += 1
+                else:
                     raise
-                wait, what = BUSY_WAITS[busy], f"ServerError: {error}"
-                busy += 1
+                what = f"{'ServerError' if isinstance(error, ServerError) else type(error).__name__}: {error}"
                 if not self._time_for(wait):
                     raise
             except ModelRateLimitError as error:
@@ -167,17 +180,24 @@ class ResearchLoopMiddleware(AgentMiddleware):
         return None
 
 
+def _library_attempts(seconds_left: float | None) -> int:
+    """How often the library may try a request. It may use the full timeout each time,
+    plus a short wait in between, so on a retry both attempts must fit in the time left."""
+    if seconds_left is None:
+        return MODEL_MAX_ATTEMPTS
+    timeout = min(MODEL_TIMEOUT_SECONDS, seconds_left)
+    return MODEL_MAX_ATTEMPTS if seconds_left >= timeout * MODEL_MAX_ATTEMPTS + 5 else 1
+
+
 def _with_http_options(request, seconds_left: float | None):
     """Leave 503s and 429s to the harness and, on a retry, keep the request within the run's time limit."""
-    attempts = MODEL_MAX_ATTEMPTS
     options = {}
     if seconds_left is not None:
-        timeout = min(MODEL_TIMEOUT_SECONDS, seconds_left)
-        options["timeout"] = int(timeout * 1000)  # milliseconds
-        # The library may use the timeout once per attempt, plus a short wait between them.
-        if seconds_left < timeout * MODEL_MAX_ATTEMPTS + 5:
-            attempts = 1
-    options["retry_options"] = {"attempts": attempts, "http_status_codes": list(LIBRARY_RETRY_STATUSES)}
+        options["timeout"] = int(min(MODEL_TIMEOUT_SECONDS, seconds_left) * 1000)  # milliseconds
+    options["retry_options"] = {
+        "attempts": _library_attempts(seconds_left),
+        "http_status_codes": list(LIBRARY_RETRY_STATUSES),
+    }
     return request.override(model_settings={**request.model_settings, "http_options": options})
 
 

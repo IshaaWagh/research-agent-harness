@@ -90,6 +90,8 @@ class ResearchTrail:
         self.plan: Plan | None = None  # recorded by the model through record_plan
         self.plan_revisions = 0
         self.require_plan = require_plan  # if set, searching and reading wait for a plan
+        self.briefing = ""  # for a resumed run: the task plus what was found before
+        self.resumed_from = ""  # the run file it continues
         self.task = ""  # what the user asked; set when the run starts
         # Application-owned state that the model's proposals go through.
         self.discoveries = DiscoveryStore(self.sources)
