@@ -44,6 +44,11 @@ SectionStructure = Literal[
 # it is what the study reports, not a checked paper. excerpt_only: from a search excerpt.
 EvidenceStatus = Literal["verified", "abstract_only", "excerpt_only"]
 
+# The model's own comparison of a discovery's wording with its source (claims.py).
+# unchecked: not compared. kept: compared and left as it was. corrected: reworded.
+# flagged: a problem was named but not fixed.
+ClaimCheckStatus = Literal["unchecked", "kept", "corrected", "flagged"]
+
 # complete: validated outline. degraded: the outline still failed validation after
 # the allowed corrections. insufficient_evidence: not enough supported material
 # for a narrative. partial: the run ended before the model finished.
@@ -64,6 +69,11 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(alias_generator=AliasGenerator(serialization_alias=to_camel))
 
 
+def _without_empty_words(value: str) -> str:
+    value = value.strip()
+    return "" if value.rstrip(".").strip().lower() in NO_CAVEAT else value
+
+
 # --- What the model proposes ---
 
 
@@ -73,17 +83,27 @@ class Discovery(ContractModel):
     headline: str = Field(
         min_length=3,
         max_length=150,
-        description="A short, intriguing headline for the discovery.",
+        description=(
+            "A short, intriguing headline for the discovery, at most 150 characters. It must be as true "
+            "to the source as the claim."
+        ),
     )
     claim: str = Field(
         min_length=10,
         max_length=600,
-        description="What the source says, in your own words. Claim no more than the quote supports.",
+        description=(
+            "What the source says, in your own words, at most 600 characters. Claim no more than the quote "
+            "supports: keep the source's own limits (some, about, may, one account) and add no detail, "
+            "number or cause it does not give."
+        ),
     )
     why_interesting: str = Field(
         min_length=10,
         max_length=400,
-        description="Why a curious reader would find this surprising or worth exploring.",
+        description=(
+            "Why a curious reader would find this surprising or worth exploring, at most 400 characters. "
+            "This is your interpretation, so do not add facts here."
+        ),
     )
     kind: DiscoveryKind = Field(description="The kind of discovery.")
     source_id: str = Field(
@@ -94,7 +114,8 @@ class Discovery(ContractModel):
         max_length=600,
         description=(
             "Words copied exactly from that source's text as a tool returned it, "
-            "supporting the claim. Use ... between parts if you skip words."
+            "supporting the claim. At most 600 characters: one to three sentences are enough. "
+            "Use ... between parts if you skip words."
         ),
     )
     caveat: str = Field(
@@ -110,8 +131,31 @@ class Discovery(ContractModel):
     @classmethod
     def _no_empty_caveats(cls, value: str) -> str:
         """Models sometimes write "None" instead of leaving this empty; that is not a caveat."""
-        value = value.strip()
-        return "" if value.rstrip(".").strip().lower() in NO_CAVEAT else value
+        return _without_empty_words(value)
+
+
+class ClaimCheck(ContractModel):
+    """The model's verdict on one discovery's wording, given when the application asks for it."""
+
+    discovery_id: str = Field(description="The discovery that was checked, such as D1.")
+    problem: str = Field(
+        default="",
+        max_length=400,
+        description="What in its wording goes beyond the source text. Leave it empty if nothing does.",
+    )
+    headline: str = Field(default="", max_length=150, description="The corrected headline. Empty keeps it.")
+    claim: str = Field(default="", max_length=600, description="The corrected claim. Empty keeps it.")
+    why_interesting: str = Field(default="", max_length=400, description="The corrected text. Empty keeps it.")
+    caveat: str = Field(
+        default="",
+        max_length=300,
+        description="A doubt or limit in the source that a reader should know. Empty keeps the current one.",
+    )
+
+    @field_validator("problem", "caveat")
+    @classmethod
+    def _blank_if_none(cls, value: str) -> str:
+        return _without_empty_words(value)
 
 
 class Section(ContractModel):
@@ -200,6 +244,7 @@ class ResolvedDiscovery(ContractModel):
     caveat: str
     evidence_quote: str
     evidence_status: EvidenceStatus
+    claim_check: ClaimCheckStatus
     source_id: str
 
 

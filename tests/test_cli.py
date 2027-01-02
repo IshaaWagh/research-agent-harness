@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from fake_model import FakeModel, finish, outline, plan, record, section, tool_request
+from fake_model import FakeModel, checked, finish, outline, plan, record, section, tool_request
 from fake_research import EXCERPT, EXCERPT_FIELDS, OCTOPUS_ID, OCTOPUS_URL, PAGE_FIELDS, PAGE_TEXT, fake_trail
 from langchain_core.exceptions import ModelError, ModelRateLimitError
 from langchain_core.messages import AIMessage
@@ -23,6 +23,7 @@ FULL_RUN = [
     record(OCTOPUS_ID, EXCERPT, "d2", **EXCERPT_FIELDS),
     finish(outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=["Excerpt only."])),
 ]
+FULL_RUN.append(checked(FULL_RUN[-1]))
 
 
 def forbid_agent(*args):
@@ -80,7 +81,7 @@ def test_query_runs_the_agent_and_prints_the_trace(monkeypatch, capsys):
     assert (record_["task"], record_["model"], record_["outcome"]) == ("Surprise me about octopuses", DEFAULT_MODEL, "complete")
     assert record_["result"]["status"] == "complete" and record_["result"]["query"] == "Surprise me about octopuses"
     assert [d["status"] for d in record_["discoveries"]["accepted"]] == ["verified", "excerpt_only"]
-    assert record_["stats"]["model_calls"] == 6
+    assert record_["stats"]["model_calls"] == 7
     assert "fake-key" not in saved.read_text(encoding="utf-8")
 
 

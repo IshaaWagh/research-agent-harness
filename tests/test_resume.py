@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from fake_model import FakeModel, finish, outline, plan, record, section, tool_request
+from fake_model import FakeModel, checked, finish, outline, plan, record, section, tool_request
 from fake_research import EXCERPT, EXCERPT_FIELDS, OCTOPUS_ID, OCTOPUS_URL, PAGE_FIELDS, PAGE_TEXT, fake_trail
 
 from questbunny_harness import __main__ as cli
@@ -23,6 +23,7 @@ END = [
     record(OCTOPUS_ID, EXCERPT, "d2", **EXCERPT_FIELDS),
     finish(outline(section("s1", "D1"), section("s2", "D2"), uncertainties=["Excerpt only."])),
 ]
+END.append(checked(END[-1]))
 
 
 class Outage(FakeModel):
@@ -76,7 +77,7 @@ def test_an_interrupted_run_can_be_resumed_to_a_complete_result(start, capsys):
     assert [d["id"] for d in second["result"]["discoveries"]] == ["D1", "D2"]
     assert second["result"]["discoveries"][0]["evidenceStatus"] == "verified"
     assert second["result"]["plan"] == saved(first)["result"]["plan"]
-    assert second["budget"]["model_calls"] == 2  # calls start fresh
+    assert second["budget"]["model_calls"] == 3  # calls start fresh
     assert second["trail"]["searches_used"] == 1  # searches do not
     assert f"=== RESUMED ===\ncontinuing {first.name}: 1 discoveries kept" in capsys.readouterr().out
 

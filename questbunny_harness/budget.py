@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from questbunny_harness.schemas import MAX_CORRECTIONS
 
+MIN_CALL_SECONDS = 30.0  # time an optional extra model call should have
 WRAP_UP_TOKEN_SHARE = 0.8  # wrap up once this share of the token limit is used
 
 
@@ -35,7 +36,7 @@ class Limits:
     max_seconds: float = 600.0
     max_sources: int = 60  # distinct sources the model is shown
     max_tokens: int | None = None  # input + output, only enforced if Gemini reports usage
-    reserve_calls: int = 1 + MAX_CORRECTIONS  # kept for finish and its corrections
+    reserve_calls: int = 2 + MAX_CORRECTIONS  # kept for finish, the claim check and the corrections
     reserve_seconds: float = 120.0  # wrap up this long before the time limit
 
     def __post_init__(self) -> None:
@@ -100,6 +101,15 @@ class Budget:
         if reason and self.wrap_up is None:
             self.wrap_up = reason
         return reason
+
+    def can_afford_call(self) -> bool:
+        """Whether another, optional model call still fits in every limit."""
+        limits = self.limits
+        return (
+            self.model_calls < limits.max_model_calls
+            and self.elapsed + MIN_CALL_SECONDS <= limits.max_seconds
+            and not (limits.max_tokens and self.total_tokens >= limits.max_tokens)
+        )
 
     def hard_stop_reason(self, *, include_calls: bool = True) -> str | None:
         """Why no further model call may be made, or None. Remembers the first reason.

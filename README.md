@@ -2,7 +2,7 @@
 
 A small, local AI research agent for learning how agents work and trying out the research workflow intended for QuestBunny. It is an experiment, separate from the QuestBunny app.
 
-**Current stage (research engine, Step 1):** one agent with four tools. You give it a query; the model searches the web, reads the most promising pages, may follow links to deeper sources, **records discoveries** (each checked against the source text at once) and **finishes with a narrative outline** that arranges those discoveries into a path for a reader. The application, not the model, owns the discoveries, the evidence checks, the outline validation and the final result. The terminal shows each step, and each run is saved as JSON.
+**Current stage (research engine):** one agent with six tools. You give it a query; the model searches the web, reads the most promising pages, may follow links to deeper sources, **records discoveries** (each checked against the source text at once), **compares its claims with their sources** and **finishes with a narrative outline** that arranges those discoveries into a path for a reader. The application, not the model, owns the discoveries, the evidence checks, the outline validation and the final result. The terminal shows each step, and each run is saved as JSON.
 
 ## Setup
 
@@ -73,9 +73,9 @@ The result is built by the application from its own state, never copied from the
 | `complete` | The model finished with an outline that passed validation | 0 |
 | `degraded` | The outline still failed validation after 2 corrections. It is returned as submitted, with `validationErrors`, nothing dropped | 1 |
 | `insufficient_evidence` | The model said so, or fewer than 2 supported discoveries remained | 1 |
-| `partial` | The run ended before `finish` (call limit, Gemini outage, error). It holds the valid discoveries recorded so far | 1 |
+| `partial` | The run ended before `finish` (call limit, Gemini outage, error). It holds the valid discoveries recorded so far, and the outline if the run stopped during the claim check | 1 |
 
-Exit code `2` is bad input or settings. A result has: `plan` (understanding, tags, search intent, angles, kinds of discovery sought, source types), `outline` (subject, angle, opening section, ordered sections with their purpose, structure, discovery IDs and dependencies, a conclusion with uncertainties, and optional enrichment leads), `discoveries` (with evidence status and the source), `sources`, `unusedDiscoveryIds`, `validationErrors` and `limitations`. Serialized output uses camelCase names; Python and the model's tool inputs use snake_case.
+Exit code `2` is bad input or settings. A result has: `plan` (understanding, tags, search intent, angles, kinds of discovery sought, source types), `outline` (subject, angle, opening section, ordered sections with their purpose, structure, discovery IDs and dependencies, a conclusion with uncertainties, and optional enrichment leads), `discoveries` (with evidence status, claim check and the source), `sources`, `unusedDiscoveryIds`, `validationErrors` and `limitations`. Serialized output uses camelCase names; Python and the model's tool inputs use snake_case.
 
 ### How research is planned
 
@@ -93,6 +93,19 @@ When the model calls `record_discovery`, the application checks the quote at onc
 | rejected | Unknown source ID, quote not found, quote under 6 words, or a duplicate. Not recorded. The reply says why, so the model can fix the quote or read the page |
 
 Quotes are matched word for word after ignoring case, spacing, quote and dash styles and markdown symbols; `...` may join parts that appear in order. A paraphrase does not count.
+
+### How claims are checked
+
+A real quote can still carry an exaggerated claim. So the application answers the first valid outline with `check_claims`: every headline, claim and "why interesting" next to about 500 characters of source text on each side of its quote. The model calls `finish` again with a verdict on each, and corrected wording where it went too far. This normally costs one extra model call. Each discovery in the result says how that went (`claimCheck`):
+
+| Value | Meaning |
+|---|---|
+| kept | The model compared it with the source and left it as it was |
+| corrected | The model reworded it. The run file keeps the first wording under `original` |
+| flagged | The model named a problem but did not fix it; it is listed in the limitations |
+| unchecked | It was not compared (the model skipped it, or no call was left); listed in the limitations |
+
+Only the wording can change, never the quote or the source. In each discovery, `evidenceQuote` is the source's own words, `claim` is the model's summary of them, and `whyInteresting` is its interpretation.
 
 ### How the outline is checked
 
@@ -120,7 +133,7 @@ __main__.py ---> config.py        checks the model name and API key
    |                +-- search_scholarly -> trail --> scholarly_search.py --> OpenAlex (paper abstracts)
    |                +-- read_page -----> trail --> page_reader.py --> the page itself
    |                +-- record_discovery -> discoveries.py + evidence.py  (quote checked at once)
-   |                +-- finish ---------> finish.py + outline.py          (outline validated)
+   |                +-- finish ---------> finish.py + outline.py + claims.py  (outline validated, claims compared)
    |
    +-----------> trace.py         runs the agent, prints each step, then the result and the trail
    +-----------> runs.py          saves the run as JSON
@@ -136,6 +149,7 @@ __main__.py ---> config.py        checks the model name and API key
 | `questbunny_harness/trail.py` | Per-run leads, search and read limits, the record of each step, the text each source showed the model, and the four tools |
 | `questbunny_harness/discoveries.py` | Stores checked discoveries under application-assigned IDs |
 | `questbunny_harness/evidence.py` | Checks one proposed discovery's quote against its source, and finds duplicates |
+| `questbunny_harness/claims.py` | The claim check: shows the model each claim beside its source text, and reports what was not checked |
 | `questbunny_harness/outline.py` | Deterministic outline validation |
 | `questbunny_harness/finish.py` | The `finish` tool's logic: corrections, degraded and insufficient-evidence results, partial results |
 | `questbunny_harness/web_search.py` | Tavily and Marginalia searches, merged and de-duplicated |
@@ -154,7 +168,7 @@ DeepAgents normally adds file tools and a subagent. `agent.py` turns these off, 
 ### Research limits and safety
 
 - **Per run (defaults, all configurable):** 8 searches, web and scholarly together (each web search costs 1 Tavily credit, or 2 with seed sites), 6 page reads, 20 model calls, 10 minutes, 60 distinct sources, and optionally a token limit. Set `QUESTBUNNY_MAX_SEARCHES`, `_MAX_READS`, `_MAX_MODEL_CALLS`, `_MAX_SECONDS`, `_MAX_SOURCES` or `_MAX_TOKENS` in `.env` (see `.env.example`); bad values stop the run with an explanation. Failed searches and reads that reached the site count; reads blocked before any request (safety checks, robots.txt) do not.
-- **Reserved finishing:** the last 3 model calls (one `finish` and two corrections) and the last 120 seconds are kept for finishing. When either is reached, or 80% of a token limit, the model gets a BUDGET NOTICE and is offered only `record_discovery` and `finish`. A run past its time or token limit stops, and the best valid partial result is still saved. `budget.py` holds the limits and counters.
+- **Reserved finishing:** the last 4 model calls (one `finish`, the claim check and two corrections) and the last 120 seconds are kept for finishing. When either is reached, or 80% of a token limit, the model gets a BUDGET NOTICE and is offered only `record_discovery` and `finish`. A run past its time or token limit stops, and the best valid partial result is still saved. `budget.py` holds the limits and counters.
 - **Wasted searches:** a search whose words nearly match an earlier query (same site) is refused without being counted. Every search and read can carry a short `reason`, and the trail marks query terms (names, years) that no earlier result showed, so a query built on the model's own guess is visible.
 - **Leads:** only URLs that appeared in search results or as links on a page read in this run can be read.
 - **Page safety:** http/https on ports 80 and 443 only, no raw IP addresses, every address must be public, every redirect is checked again (at most 5), robots.txt is respected, downloads stop at 2 MB, HTML and plain text only, text cut at 12,000 characters.
@@ -165,8 +179,7 @@ DeepAgents normally adds file tools and a subagent. `agent.py` turns these off, 
 
 - No seed sites are configured yet, so wide searches use the general web and Marginalia only.
 - PDFs and pages that need JavaScript can't be read, scholarly search covers abstracts only, and there is no archive search yet.
-- The evidence check confirms that a quote appears in its source, not that the claim fairly sums it up; that still needs a reader.
+- The evidence check confirms that a quote appears in its source. The claim check makes exaggeration less likely, but the model is judging its own wording, and it is shown only the text near the quote, so a reader should still check claims before publishing. The claim check has not been run against live Gemini yet.
 - Token limits only work if Gemini reports usage. A `finish` in the same reply as `record_discovery` is dropped and must be sent again, which costs a model call.
 - The model decides what to search and why. Its plan, reasons and unseen terms are recorded for you to read, but nothing checks that the research followed the plan. A plan may name archives, but there is no dedicated archive search.
-- The plan, record, finish and budget flow has not been run against live Gemini.
 - There is no memory between runs.

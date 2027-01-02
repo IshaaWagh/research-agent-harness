@@ -5,7 +5,7 @@ They check that the application, not the model, decides what counts as evidence.
 
 import json
 
-from fake_model import FakeModel, finish, outline, record, section, tool_request
+from fake_model import FakeModel, checked, finish, outline, record, section, tool_request
 from fake_research import EXCERPT, EXCERPT_FIELDS, OCTOPUS_ID, OCTOPUS_URL, PAGE_FIELDS, PAGE_TEXT, fake_trail
 from langchain_core.messages import AIMessage, ToolMessage
 
@@ -19,6 +19,7 @@ RECORD_EXCERPT = record(OCTOPUS_ID, EXCERPT, "d2", **EXCERPT_FIELDS)
 # D2 rests on a search excerpt, so a valid outline must say what is uncertain.
 UNCERTAIN = ["The neuron count comes from a search excerpt, not from a page that was read."]
 VALID = finish(outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=UNCERTAIN))
+CHECKED = checked(VALID)  # the same outline again, once its claims were compared with the sources
 
 
 def run(script, trail=None):
@@ -42,7 +43,7 @@ def results_of(model, name):
 
 
 def test_full_run_ends_with_a_complete_result_and_no_extra_model_call():
-    model, state, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID])
+    model, state, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID, CHECKED])
 
     result = trail.finish_state.result
     assert result.status == "complete"
@@ -50,7 +51,7 @@ def test_full_run_ends_with_a_complete_result_and_no_extra_model_call():
     assert [(d.id, d.evidence_status) for d in result.discoveries] == [("D1", "verified"), ("D2", "excerpt_only")]
     assert [s.id for s in result.outline.sections] == ["s1", "s2"]
     # One model call per scripted message: nothing is spent after finish is accepted.
-    assert len(model.received) == 5
+    assert len(model.received) == 6
     assert state["messages"][-1].name == FINISH_TOOL
 
 
@@ -65,7 +66,7 @@ def end_now():
 
 def test_the_model_sees_validation_failures_at_once_and_can_fix_them():
     bad = record(OCTOPUS_ID, "an invented quote that appears in no source at all", "bad", **PAGE_FIELDS)
-    model, _, trail = run([SEARCH, bad, READ, RECORD_PAGE, RECORD_EXCERPT, VALID])
+    model, _, trail = run([SEARCH, bad, READ, RECORD_PAGE, RECORD_EXCERPT, VALID, CHECKED])
 
     [rejected, recorded_1, recorded_2] = results_of(model, RECORD_TOOL)
     assert rejected["status"] == "rejected" and "was not found" in rejected["reason"]
@@ -105,7 +106,7 @@ def trail_whose_page_contains_the_excerpt():
 
 def test_invalid_outline_is_corrected_inside_the_same_run():
     invalid = finish(outline(section("s1", "D1"), section("s2", "D9")), call_id="f1")
-    model, _, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, invalid, VALID])
+    model, _, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, invalid, VALID, CHECKED])
 
     first, second = results_of(model, FINISH_TOOL)[0], trail.finish_state.result
     assert first["status"] == "invalid" and first["corrections_left"] == 2
@@ -156,12 +157,12 @@ def test_a_finish_in_the_same_reply_as_a_record_is_deferred_to_the_next_turn():
         {"name": RECORD_TOOL, "args": late, "id": "late"},
     ])
     again = AIMessage(content="", tool_calls=[{"name": FINISH_TOOL, "args": final, "id": "f2"}])
-    model, state, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, both, again])
+    model, state, trail = run([SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, both, again, checked(again)])
 
     result = trail.finish_state.result
     assert result.status == "complete"
     assert {"D1", "D2"} <= {d.id for d in result.discoveries}
-    assert len(model.received) == 6  # none after the finish was accepted
+    assert len(model.received) == 7  # none after the finish was accepted
     assert trail.finish_state.failures == 0  # the deferred finish was never validated early
 
 
@@ -182,7 +183,7 @@ def other_search(n):
 
 def test_near_the_call_limit_only_record_and_finish_are_offered_with_a_notice():
     trail, _ = budget_trail(max_model_calls=6, reserve_calls=3)
-    script = [SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID]
+    script = [SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID, CHECKED]
     model, _, trail = run(script, trail)
 
     offered = model.offered_tools
@@ -204,7 +205,7 @@ def test_a_run_past_its_time_limit_stops_with_a_partial_result_that_keeps_discov
             clock.now += 400  # each call takes longer than the whole budget
             return super()._generate(messages, stop, run_manager, **kwargs)
 
-    model = Slow(script=[SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID])
+    model = Slow(script=[SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID, CHECKED])
     state = build_agent(model, trail).invoke({"messages": [{"role": "user", "content": "octopus"}]})
 
     assert len(model.received) == 1  # stopped before a second call
@@ -216,12 +217,12 @@ def test_a_run_past_its_time_limit_stops_with_a_partial_result_that_keeps_discov
 
 def test_token_usage_is_counted_from_the_models_replies():
     trail, _ = budget_trail()
-    replies = [SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID]
+    replies = [SEARCH, READ, RECORD_PAGE, RECORD_EXCERPT, VALID, CHECKED]
     for reply in replies:
         reply.usage_metadata = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110}
     _, _, trail = run(replies, trail)
-    assert (trail.budget.input_tokens, trail.budget.output_tokens) == (500, 50)
-    assert trail.budget.snapshot()["input_tokens"] == 500
+    assert (trail.budget.input_tokens, trail.budget.output_tokens) == (600, 60)
+    assert trail.budget.snapshot()["input_tokens"] == 600
 
 
 def test_runs_without_a_budget_argument_use_the_default_limits():

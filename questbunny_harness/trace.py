@@ -32,6 +32,12 @@ EVIDENCE_LABELS = {
     "abstract_only": "paper abstract only",
     "excerpt_only": "search excerpt only",
 }
+CLAIM_CHECK_LABELS = {
+    "unchecked": "not compared with the source",
+    "kept": "compared with the source by the model, kept",
+    "corrected": "compared with the source by the model, corrected",
+    "flagged": "the model noted a problem but did not correct it",
+}
 MAX_RETRY_REASON_CHARS = 300
 
 # The Gemini library logs a message here just before it retries a request.
@@ -244,6 +250,7 @@ def print_result(result: ResearchResult, rejected: list[RejectedDiscovery] | Non
             f"   kind:     {item.kind}",
             f"   claim:    {item.claim}",
             f"   why:      {item.why_interesting}",
+            f"   wording:  {CLAIM_CHECK_LABELS[item.claim_check]}",
             f'   quote:    "{item.evidence_quote}"',
             f"   source:   {(source.title if source else '') or '(untitled)'} - {source.url if source else '?'} ({item.source_id})",
         ]

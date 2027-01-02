@@ -100,3 +100,9 @@ def outline(*sections: dict[str, Any], uncertainties: list[str] | None = None, *
 def finish(args: dict[str, Any] | None = None, call_id: str = "fin", **fields: Any) -> AIMessage:
     """The message a model sends to finish. With no outline, finishes with only the given fields."""
     return tool_request("finish", {**(args or {}), **fields}, call_id)
+
+
+def checked(message: AIMessage, *discovery_ids: str, call_id: str = "checked", checks: Any = None) -> AIMessage:
+    """The same finish again, after the claim check: every claim kept, unless `checks` says otherwise."""
+    verdicts = checks or [{"discovery_id": d} for d in discovery_ids or ("D1", "D2")]
+    return tool_request("finish", {**message.tool_calls[0]["args"], "claim_checks": verdicts}, call_id)

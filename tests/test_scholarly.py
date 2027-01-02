@@ -4,7 +4,7 @@ import httpx2
 import pytest
 from fake_model import discovery, outline, record, section, tool_request
 from fake_research import fake_trail
-from test_research_loop import VALID, run
+from test_research_loop import CHECKED, VALID, run
 
 from questbunny_harness import web_search
 from questbunny_harness.outline import validate_outline
@@ -207,7 +207,7 @@ def test_the_agent_can_use_papers_end_to_end(capsys):
     trail = paper_trail()
     second = record(PAPER_ID, "a lighthouse whose lens floats on a mercury bath", "d2",
                     headline="Floating lens", claim="Some lenses float on liquid metal.")
-    run([tool_request("search_scholarly", {"query": "mercury"}), record(PAPER_ID, QUOTE, "d1"), second, VALID], trail)
+    run([tool_request("search_scholarly", {"query": "mercury"}), record(PAPER_ID, QUOTE, "d1"), second, VALID, CHECKED], trail)
     result = trail.finish_state.result
     assert result.status == "complete"
     assert result.model_dump(by_alias=True)["sources"][0]["citation"] == "C. van Netten (1988)"

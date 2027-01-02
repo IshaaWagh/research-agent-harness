@@ -90,7 +90,8 @@ class ResearchLoopMiddleware(AgentMiddleware):
     - If the model calls `finish` in the same reply as record_discovery, the two
       would run side by side and the outline could name a discovery that does not
       exist yet. The finish call is dropped from that reply; the model calls it
-      again on the next turn, once the discoveries have IDs.
+      again on the next turn, once the discoveries have IDs. Of several finish calls
+      in one reply only the first is kept, so none can slip past the claim check.
     """
 
     def __init__(self, trail: ResearchTrail):
@@ -177,6 +178,10 @@ class ResearchLoopMiddleware(AgentMiddleware):
             kept = [call for call in last.tool_calls if call["name"] != FINISH_TOOL]
             flags = {**last.additional_kwargs, "finish_deferred": True}
             return {"messages": [last.model_copy(update={"tool_calls": kept, "additional_kwargs": flags})]}
+        finishes = [call for call in last.tool_calls if call["name"] == FINISH_TOOL]
+        if len(finishes) > 1:
+            kept = [call for call in last.tool_calls if call["name"] != FINISH_TOOL or call is finishes[0]]
+            return {"messages": [last.model_copy(update={"tool_calls": kept})]}
         return None
 
 

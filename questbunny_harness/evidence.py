@@ -21,12 +21,13 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
-from questbunny_harness.schemas import Discovery, EvidenceStatus
+from questbunny_harness.schemas import ClaimCheckStatus, Discovery, EvidenceStatus
 
 if TYPE_CHECKING:
     from questbunny_harness.trail import Source
 
 MIN_QUOTE_WORDS = 6  # shorter quotes are too easy to find by chance
+CONTEXT_CHARS = 500  # source text shown on each side of a quote in the claim check
 SIMILAR_CLAIM_RATIO = 0.9  # claims this alike count as the same discovery
 
 _TRANSLATE = str.maketrans({
@@ -49,6 +50,9 @@ class CheckedDiscovery:
     status: EvidenceStatus
     url: str
     title: str
+    claim_check: ClaimCheckStatus = "unchecked"
+    claim_problem: str = ""  # what the model found wrong with the wording
+    original: Discovery | None = None  # as first recorded, once the wording was corrected
 
 
 @dataclass
@@ -101,6 +105,49 @@ def quote_in(quote: str, text: str) -> bool:
             return False
         position = found + len(part)
     return True
+
+
+def quote_context(quote: str, source: "Source") -> str:
+    """The source's own text around each part of a quote, to compare a claim with.
+
+    Parts far apart give separate passages, joined with "[...]".
+    """
+    text = next(t for t in (source.page_text, source.abstract, *source.excerpts) if quote_in(quote, t))
+    haystack, positions = _normalize_with_positions(text)
+    spans: list[list[int]] = []
+    position = 0
+    for part in quote_parts(quote):
+        found = haystack.find(part, position)
+        if found < 0:  # rare: characters that only normalize as a group
+            return text[: 2 * CONTEXT_CHARS + len(quote)]
+        position = found + len(part)
+        start = max(0, positions[found] - CONTEXT_CHARS)
+        end = min(len(text), positions[position - 1] + 1 + CONTEXT_CHARS)
+        # Whole words only.
+        while start > 0 and not text[start - 1].isspace():
+            start -= 1
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    return " [...] ".join(text[start:end].strip() for start, end in spans)
+
+
+def _normalize_with_positions(text: str) -> tuple[str, list[int]]:
+    """Like `normalize`, plus where in `text` each normalized character came from."""
+    characters: list[str] = []
+    positions: list[int] = []
+    for index, original in enumerate(text):
+        for character in unicodedata.normalize("NFKC", original).translate(_TRANSLATE).casefold():
+            if character.isspace():
+                if not characters or characters[-1] == " ":
+                    continue
+                character = " "
+            characters.append(character)
+            positions.append(index)
+    return "".join(characters), positions
 
 
 def quote_parts(quote: str) -> list[str]:

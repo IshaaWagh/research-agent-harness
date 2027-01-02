@@ -3,7 +3,7 @@
 import logging
 
 import pytest
-from fake_model import FakeModel, finish, outline, record, section, tool_request
+from fake_model import FakeModel, checked, finish, outline, record, section, tool_request
 from fake_research import (
     EXCERPT, EXCERPT_FIELDS, OCTOPUS_ID, OCTOPUS_URL, PAGE_FIELDS, PAGE_TEXT, fake_trail,
 )
@@ -27,6 +27,7 @@ FULL_RUN = [
     record(OCTOPUS_ID, PAGE_TEXT, "d1", **PAGE_FIELDS),
     record(OCTOPUS_ID, EXCERPT, "d2", **EXCERPT_FIELDS),
     valid_finish(),
+    checked(valid_finish()),
 ]
 
 
@@ -53,6 +54,7 @@ def test_steps_are_shown_in_order(capsys):
         "=== MODEL requests record_discovery (",
         '"status": "recorded"',
         "=== MODEL requests finish",
+        '"status": "check_claims"',
         '"result_status": "complete"',
         "=== RESULT: COMPLETE (1 verified, 1 excerpt only, 0 rejected) ===",
         "=== RESEARCH TRAIL ===",
@@ -73,6 +75,7 @@ def test_result_shows_outline_discoveries_evidence_and_limits(capsys):
     assert "D2. Neurons in the arms\n   evidence: search excerpt only" in section_text
     assert f"source:   Octopus - Wikipedia - {OCTOPUS_URL} ({OCTOPUS_ID})" in section_text
     assert f'quote:    "{PAGE_TEXT}"' in section_text
+    assert section_text.count("wording:  compared with the source by the model, kept") == 2
     assert "takeaway: Octopus minds are spread out." in section_text
     assert f"uncertain: {UNCERTAIN[0]}" in section_text
     assert "Limitations:\n- Section 's2' rests only on evidence found in search excerpts" in section_text

@@ -12,8 +12,10 @@ Safe to use from tool calls that run at the same time.
 import threading
 from typing import TYPE_CHECKING, Any
 
+from pydantic import ValidationError
+
 from questbunny_harness.evidence import CheckedDiscovery, RejectedDiscovery, assess, evidence_status
-from questbunny_harness.schemas import MAX_DISCOVERIES, Discovery
+from questbunny_harness.schemas import MAX_DISCOVERIES, ClaimCheck, Discovery
 
 if TYPE_CHECKING:
     from questbunny_harness.trail import Source
@@ -83,6 +85,30 @@ class DiscoveryStore:
             elif item.status == "abstract_only":
                 result["message"] = ABSTRACT_ONLY_HINT
             return result
+
+    def apply_check(self, check: ClaimCheck) -> None:
+        """Apply the model's verdict on one discovery's wording. The quote and source never change."""
+        with self._lock:
+            item = next((i for i in self._accepted if i.id == check.discovery_id.strip().upper()), None)
+            if item is None:
+                return  # an unknown ID changes nothing; the discovery it missed stays unchecked
+            new = {name: getattr(check, name).strip() for name in ("headline", "claim", "why_interesting", "caveat")}
+            changes = {name: text for name, text in new.items() if text and text != getattr(item.discovery, name)}
+            problem = check.problem
+            if changes:
+                try:
+                    corrected = Discovery(**{**item.discovery.model_dump(), **changes})
+                except ValidationError:
+                    problem = problem or "the corrected text was too short to use"
+                else:
+                    item.original = item.original or item.discovery
+                    item.discovery = corrected
+                    item.claim_check, item.claim_problem = "corrected", problem
+                    return
+            if problem:
+                item.claim_check, item.claim_problem = "flagged", problem
+            elif item.claim_check == "unchecked":
+                item.claim_check = "kept"
 
     @property
     def accepted(self) -> list[CheckedDiscovery]:

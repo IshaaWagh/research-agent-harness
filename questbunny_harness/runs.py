@@ -70,7 +70,9 @@ def _discoveries(trail: ResearchTrail) -> dict[str, Any]:
     store = trail.discoveries
     return {
         "accepted": [
-            {"id": item.id, "status": item.status, "url": item.url, "title": item.title, **item.discovery.model_dump()}
+            {"id": item.id, "status": item.status, "url": item.url, "title": item.title, **item.discovery.model_dump(),
+             "claim_check": item.claim_check, "claim_problem": item.claim_problem,
+             "original": item.original.model_dump() if item.original else None}
             for item in store.accepted
         ],
         "rejected": [{"reason": item.reason, **item.discovery.model_dump()} for item in store.rejected],

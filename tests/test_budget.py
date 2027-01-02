@@ -23,7 +23,7 @@ def make(**limits):
 def test_defaults_are_the_agreed_limits():
     limits = Limits()
     assert (limits.max_searches, limits.max_reads, limits.max_model_calls, limits.max_seconds) == (8, 6, 20, 600)
-    assert limits.reserve_calls == 3  # one finish plus two corrections
+    assert limits.reserve_calls == 4  # one finish, the claim check and two corrections
 
 
 @pytest.mark.parametrize(
@@ -49,10 +49,10 @@ def test_nothing_is_wrapped_up_at_the_start():
 
 def test_wrap_up_starts_when_only_the_reserved_calls_are_left():
     budget, _ = make(max_model_calls=10)
-    for _ in range(6):
+    for _ in range(5):
         budget.note_call(None)
     assert budget.wrap_up_reason() is None
-    budget.note_call(None)  # 7 used; 3 left for finish and corrections
+    budget.note_call(None)  # 6 used; 4 left for finish, the claim check and corrections
     assert "model-call budget" in budget.wrap_up_reason()
     assert budget.wrap_up and budget.stopped is None
 

@@ -28,6 +28,13 @@ def with_discoveries(trail):
     return trail
 
 
+def finish_run(trail, **first_check):
+    args = outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=["Excerpt only."])
+    trail.finish_state.submit(FinishArgs(**args))  # answered with the claim check
+    checks = [{"discovery_id": "D1", **first_check}, {"discovery_id": "D2"}]
+    trail.finish_state.submit(FinishArgs(**args, claim_checks=checks))
+
+
 def save(trail, result=None, outcome="complete", now=NOW, task="Find odd octopus facts!"):
     return runs.save_run(task=task, model="google_genai:test", outcome=outcome, trail=trail,
                          result=result, stats={"model_calls": 3}, now=now)
@@ -39,8 +46,7 @@ def load(path):
 
 def test_run_is_saved_with_everything_needed_to_recheck_it():
     trail = with_discoveries(researched_trail())
-    trail.finish_state.submit(FinishArgs(**outline(
-        section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=["Excerpt only."])))
+    finish_run(trail)
 
     path = save(trail, trail.finish_state.result)
 
@@ -69,8 +75,7 @@ def test_every_proposed_discovery_is_saved_with_its_status_or_rejection_reason()
 
 def test_the_result_is_saved_in_the_camelcase_contract():
     trail = with_discoveries(researched_trail())
-    trail.finish_state.submit(FinishArgs(**outline(
-        section("s1", "D1"), section("s2", "D2", depends_on=["s1"]), uncertainties=["Excerpt only."])))
+    finish_run(trail)
 
     result = load(save(trail, trail.finish_state.result))["result"]
 
@@ -126,3 +131,16 @@ def test_task_with_no_letters_still_gets_a_name():
 def test_non_english_text_is_kept_readable():
     path = save(fake_trail(), task="Phares bretons et légendes")
     assert "légendes" in path.read_text(encoding="utf-8")
+
+
+def test_a_corrected_claim_is_saved_with_its_first_wording():
+    trail = with_discoveries(researched_trail())
+    before = trail.discoveries.accepted[0].discovery.claim
+    finish_run(trail, problem="Too strong.", claim="Arms may act with some independence.")
+    record = load(save(trail, trail.finish_state.result))
+
+    first, second = record["discoveries"]["accepted"]
+    assert first["claim"] == "Arms may act with some independence." and first["original"]["claim"] == before
+    assert (first["claim_check"], first["claim_problem"]) == ("corrected", "Too strong.")
+    assert (second["claim_check"], second["original"]) == ("kept", None)
+    assert [d["claimCheck"] for d in record["result"]["discoveries"]] == ["corrected", "kept"]

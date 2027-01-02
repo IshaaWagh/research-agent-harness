@@ -39,6 +39,13 @@ def submit(trail, args):
     return trail.finish_state.submit(FinishArgs(**args))
 
 
+def accept(trail, args):
+    """Finish with a valid outline, then again with a verdict on every discovery."""
+    assert submit(trail, args)["status"] == "check_claims"
+    checks = [{"discovery_id": item.id} for item in trail.discoveries.accepted]
+    return submit(trail, {**args, "claim_checks": checks})
+
+
 def valid():
     return outline(section("s1", "D1"), section("s2", "D2", depends_on=["s1"]))
 
@@ -58,7 +65,7 @@ def test_valid_outline_gives_a_complete_result_built_from_stored_state():
         limitations=["Only two sources were read."],
     )
 
-    reply = submit(trail, args)
+    reply = accept(trail, args)
 
     assert reply == {"status": "finished", "result_status": "complete", "warnings": [
         "Section 's2' rests only on evidence found in search excerpts, not in pages that were read."]}
@@ -79,7 +86,7 @@ def test_valid_outline_gives_a_complete_result_built_from_stored_state():
 def test_result_carries_the_application_copy_of_the_evidence():
     # The outline only names IDs; quotes and claims come from what the application stored.
     trail = make_trail()
-    submit(trail, valid())
+    accept(trail, valid())
     [first, _] = trail.finish_state.result.discoveries
     assert (first.evidence_quote, first.claim) == (LEDGER, "The keeper logged all passing ships.")
     assert "evidence_quote" not in json.dumps(valid())
@@ -88,13 +95,13 @@ def test_result_carries_the_application_copy_of_the_evidence():
 def test_rejected_proposals_are_noted_in_the_limitations():
     trail = make_trail()
     trail.discoveries.propose(Discovery(**discovery(PAGE_ID, "a quote that is nowhere in any source text")))
-    submit(trail, valid())
+    accept(trail, valid())
     assert trail.finish_state.result.limitations == ["1 proposed discoveries were rejected by the evidence check."]
 
 
 def test_finishing_twice_keeps_the_first_result():
     trail = make_trail()
-    submit(trail, valid())
+    accept(trail, valid())
     first = trail.finish_state.result
     assert submit(trail, outline(section("x", "D1")))["status"] == "already_finished"
     assert trail.finish_state.result is first
@@ -119,7 +126,7 @@ def test_a_correction_can_succeed():
     trail = make_trail()
     submit(trail, invalid())
 
-    reply = submit(trail, valid())
+    reply = accept(trail, valid())
 
     assert reply["result_status"] == "complete"
     assert trail.finish_state.failures == 1
@@ -130,7 +137,7 @@ def test_correction_may_follow_more_research():
     trail = make_trail(with_discoveries=1)
     assert submit(trail, valid())["status"] == "invalid"  # D2 does not exist yet
     trail.discoveries.propose(Discovery(**discovery(PAGE_ID, WEATHER, headline="Headline 2", claim="Weather was logged for decades.")))
-    assert submit(trail, valid())["result_status"] == "complete"
+    assert accept(trail, valid())["result_status"] == "complete"
 
 
 # --- Degraded and insufficient results ---
@@ -210,7 +217,7 @@ def test_partial_result_with_nothing_recorded_is_honest_about_it():
 
 def test_serialized_result_uses_the_camelcase_contract():
     trail = make_trail()
-    submit(trail, outline(
+    accept(trail, outline(
         section("s1", "D1"), section("s2", "D2", depends_on=["s1"]),
         enrichment_leads=[{"section_id": "s1", "lead": "Search the harbour archive.", "why": "It may hold logbooks."}],
     ))
@@ -223,7 +230,7 @@ def test_serialized_result_uses_the_camelcase_contract():
     assert set(data["outline"]["sections"][1]) == {"id", "purpose", "structure", "discoveryIds", "dependsOn"}
     assert data["outline"]["enrichmentLeads"][0]["sectionId"] == "s1"
     assert set(data["discoveries"][0]) == {"id", "headline", "claim", "whyInteresting", "kind", "caveat",
-                                           "evidenceQuote", "evidenceStatus", "sourceId"}
+                                           "evidenceQuote", "evidenceStatus", "claimCheck", "sourceId"}
     assert set(data["sources"][0]) == {"id", "url", "title", "domain", "wasRead", "citation"}
     json.dumps(data)  # plain JSON types only
 
@@ -237,6 +244,8 @@ def test_the_model_still_sends_snake_case():
 
 def test_parallel_finish_calls_produce_one_result():
     trail = make_trail()
+    submit(trail, valid())
+    args = {**valid(), "claim_checks": [{"discovery_id": "D1"}, {"discovery_id": "D2"}]}
     with ThreadPoolExecutor(max_workers=6) as pool:
-        replies = list(pool.map(lambda _: submit(trail, valid())["status"], range(6)))
+        replies = list(pool.map(lambda _: submit(trail, args)["status"], range(6)))
     assert replies.count("finished") == 1 and replies.count("already_finished") == 5
