@@ -264,6 +264,14 @@ def print_result(result: ResearchResult, rejected: list[RejectedDiscovery] | Non
         lines += ["", f"takeaway: {outline.conclusion.takeaway}"]
         lines += [f"uncertain: {text}" for text in outline.conclusion.uncertainties]
         lines += [f"could enrich {lead.section_id}: {lead.lead} ({lead.why})" for lead in outline.enrichment_leads]
+    if result.directions:
+        lines += ["", "Where next (suggestions, not researched yet):"]
+        for direction in result.directions:
+            cue = f" [{direction.action_cue}]" if direction.action_cue else ""
+            lines += [f"{direction.id}. {direction.destination}{cue}", f"   from {direction.from_discovery_id}: {direction.connection}"]
+            if direction.lead_url:
+                lines.append(f"   start at: {direction.lead_title or '(untitled)'} - {direction.lead_url}")
+        lines.append("")
     if result.unused_discovery_ids and outline is not None:
         lines.append(f"not used in the outline: {', '.join(result.unused_discovery_ids)}")
     if result.limitations:

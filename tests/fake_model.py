@@ -85,6 +85,16 @@ def section(section_id: str, *discovery_ids: str, **fields: Any) -> dict[str, An
     }
 
 
+def direction(destination: str, discovery_id: str = "D1", **fields: Any) -> dict[str, Any]:
+    """A way to continue, as the model would send it."""
+    return {
+        "destination": destination,
+        "connection": f"It follows from {discovery_id}.",
+        "from_discovery_id": discovery_id,
+        **fields,
+    }
+
+
 def outline(*sections: dict[str, Any], uncertainties: list[str] | None = None, **fields: Any) -> dict[str, Any]:
     """The arguments of a finish call. The opening section is the first one unless set."""
     return {
@@ -93,6 +103,7 @@ def outline(*sections: dict[str, Any], uncertainties: list[str] | None = None, *
         "opening_section_id": sections[0]["id"] if sections else "",
         "sections": list(sections),
         "conclusion": {"takeaway": "Octopus minds are spread out.", "uncertainties": uncertainties or []},
+        "directions": [direction("How do squid change colour?"), direction("Robots with soft arms")],
         **fields,
     }
 

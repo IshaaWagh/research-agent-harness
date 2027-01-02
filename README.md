@@ -75,7 +75,7 @@ The result is built by the application from its own state, never copied from the
 | `insufficient_evidence` | The model said so, or fewer than 2 supported discoveries remained | 1 |
 | `partial` | The run ended before `finish` (call limit, Gemini outage, error). It holds the valid discoveries recorded so far, and the outline if the run stopped during the claim check | 1 |
 
-Exit code `2` is bad input or settings. A result has: `plan` (understanding, tags, search intent, angles, kinds of discovery sought, source types), `outline` (subject, angle, opening section, ordered sections with their purpose, structure, discovery IDs and dependencies, a conclusion with uncertainties, and optional enrichment leads), `discoveries` (with evidence status, claim check and the source), `sources`, `unusedDiscoveryIds`, `validationErrors` and `limitations`. Serialized output uses camelCase names; Python and the model's tool inputs use snake_case.
+Exit code `2` is bad input or settings. A result has: `plan` (understanding, tags, search intent, angles, kinds of discovery sought, source types), `outline` (subject, angle, opening section, ordered sections with their purpose, structure, discovery IDs and dependencies, a conclusion with uncertainties, and optional enrichment leads), `directions` (where to go next), `discoveries` (with evidence status, claim check and the source), `sources`, `unusedDiscoveryIds`, `validationErrors` and `limitations`. Serialized output uses camelCase names; Python and the model's tool inputs use snake_case.
 
 ### How research is planned
 
@@ -107,6 +107,12 @@ A real quote can still carry an exaggerated claim. So the application answers th
 
 Only the wording can change, never the quote or the source. In each discovery, `evidenceQuote` is the source's own words, `claim` is the model's summary of them, and `whyInteresting` is its interpretation.
 
+### Where to go next
+
+With its outline the model proposes 2 to 4 `directions`, usually 3: the ways a reader could continue, which QuestBunny calls Burrow Bubbles. Each has a `destination`, a `connection` (why it follows), the discovery it grows from, and optionally a short `actionCue` and a page the run found as a starting point (`leadUrl`). The application gives them IDs (`B1`, `B2`, ...).
+
+Checked: the number of directions, that the discovery exists, that the page was really seen in this run, that no label is vague ("Learn more") or repeats the subject, and that no two have nearly the same label. Problems go back to the model like outline errors and share its two corrections. Not checked: whether a direction is surprising, or whether two differently worded ones lead to the same place. Directions are suggestions. They have not been researched and are never evidence. Choosing one to start the next Dig is not built yet.
+
 ### How the outline is checked
 
 `finish` validates the outline against the stored discoveries: at least 2 supported discoveries; unique section IDs; the opening section exists and comes first and has no dependencies; every section names at least one stored discovery by ID; dependencies point only to earlier sections; the conclusion names uncertainties whenever a used discovery is abstract-only, excerpt-only or has a caveat; enrichment leads refer to real sections (they have no IDs, so no section can depend on one). If the outline is invalid, the errors go back to the model, which may correct it twice. Sections that rest only on abstracts or search excerpts are noted in the limitations.
@@ -133,7 +139,7 @@ __main__.py ---> config.py        checks the model name and API key
    |                +-- search_scholarly -> trail --> scholarly_search.py --> OpenAlex (paper abstracts)
    |                +-- read_page -----> trail --> page_reader.py --> the page itself
    |                +-- record_discovery -> discoveries.py + evidence.py  (quote checked at once)
-   |                +-- finish ---------> finish.py + outline.py + claims.py  (outline validated, claims compared)
+   |                +-- finish ---------> finish.py + outline.py + claims.py  (outline and directions validated, claims compared)
    |
    +-----------> trace.py         runs the agent, prints each step, then the result and the trail
    +-----------> runs.py          saves the run as JSON
@@ -150,6 +156,7 @@ __main__.py ---> config.py        checks the model name and API key
 | `questbunny_harness/discoveries.py` | Stores checked discoveries under application-assigned IDs |
 | `questbunny_harness/evidence.py` | Checks one proposed discovery's quote against its source, and finds duplicates |
 | `questbunny_harness/claims.py` | The claim check: shows the model each claim beside its source text, and reports what was not checked |
+| `questbunny_harness/directions.py` | Checks the suggested ways to continue and gives them IDs |
 | `questbunny_harness/outline.py` | Deterministic outline validation |
 | `questbunny_harness/finish.py` | The `finish` tool's logic: corrections, degraded and insufficient-evidence results, partial results |
 | `questbunny_harness/web_search.py` | Tavily and Marginalia searches, merged and de-duplicated |

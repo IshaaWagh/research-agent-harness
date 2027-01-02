@@ -60,6 +60,7 @@ MAX_DISCOVERIES = 6
 MIN_DISCOVERIES_FOR_NARRATIVE = 2
 MAX_SECTIONS = 6
 MAX_ENRICHMENT_LEADS = 4
+MIN_DIRECTIONS, MAX_DIRECTIONS = 2, 4  # usually 3; the limits of the product experience, section 6.3
 MAX_CORRECTIONS = 2  # after a failed finish, the model may correct this many times
 
 
@@ -221,6 +222,38 @@ class Outline(ContractModel):
     )
 
 
+class Direction(ContractModel):
+    """One way the reader could continue after this outline. A suggestion, not a finding."""
+
+    destination: str = Field(
+        max_length=80,
+        description=(
+            "A short, specific label for where this leads, such as 'Who volunteers for cave studies?'. "
+            "Never 'Learn more', 'Go deeper' or a teaser that hides the destination."
+        ),
+    )
+    connection: str = Field(
+        max_length=250,
+        description=(
+            "One plain sentence on why this follows from the outline. Do not state as fact anything the "
+            "research did not show; ask it as a question instead."
+        ),
+    )
+    from_discovery_id: str = Field(description="The recorded discovery it grows from, such as D2.")
+    lead_url: str = Field(
+        default="",
+        description=(
+            "Optional. A promising page this run found but did not use, as a starting point. Copy its URL "
+            "exactly from a search result or a page's links."
+        ),
+    )
+    action_cue: str = Field(
+        default="",
+        max_length=40,
+        description="Optional. The kind of turn, in a few words, such as 'Trace the history' or 'Cross into ecology'.",
+    )
+
+
 # --- What the application builds ---
 
 
@@ -246,6 +279,18 @@ class ResolvedDiscovery(ContractModel):
     evidence_status: EvidenceStatus
     claim_check: ClaimCheckStatus
     source_id: str
+
+
+class ResolvedDirection(ContractModel):
+    """A checked direction with its application-assigned ID. Nothing in it has been researched."""
+
+    id: str
+    destination: str
+    connection: str
+    action_cue: str
+    from_discovery_id: str
+    lead_url: str
+    lead_title: str
 
 
 SourceType = Literal["general_web", "niche_site", "scholarly", "archive"]
@@ -313,6 +358,7 @@ class ResearchResult(ContractModel):
     query: str
     plan: Plan | None = None
     outline: Outline | None
+    directions: list[ResolvedDirection] = Field(default_factory=list)
     discoveries: list[ResolvedDiscovery]
     sources: list[SourceRecord]
     unused_discovery_ids: list[str]

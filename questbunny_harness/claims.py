@@ -12,7 +12,7 @@ The judgment is still the model's own. It reduces exaggeration; it does not rule
 from typing import TYPE_CHECKING, Any
 
 from questbunny_harness.evidence import quote_context
-from questbunny_harness.schemas import Outline
+from questbunny_harness.schemas import Direction, Outline
 from questbunny_harness.web_search import UNTRUSTED_NOTICE
 
 if TYPE_CHECKING:
@@ -26,11 +26,11 @@ INSTRUCTIONS = (
     "and details the source does not give. Then call finish again with the outline and claim_checks: "
     "one entry for every discovery below. Where something goes too far, name it in `problem` and give "
     "the corrected text. Where nothing does, give only the discovery_id. Hold the subject, angle, section "
-    "purposes and takeaway to the same standard, and do not add new facts."
+    "purposes, takeaway and the connections of your directions to the same standard, and do not add new facts."
 )
 
 
-def review_request(trail: "ResearchTrail", outline: Outline) -> dict[str, Any]:
+def review_request(trail: "ResearchTrail", outline: Outline, directions: list[Direction]) -> dict[str, Any]:
     """The reply to a valid outline whose claims have not been checked yet."""
     return {
         "status": "check_claims",
@@ -50,6 +50,7 @@ def review_request(trail: "ResearchTrail", outline: Outline) -> dict[str, Any]:
             for item in trail.discoveries.accepted
         ],
         "takeaway": outline.conclusion.takeaway,
+        "directions": [{"destination": d.destination, "connection": d.connection} for d in directions],
     }
 
 

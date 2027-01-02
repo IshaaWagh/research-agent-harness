@@ -83,6 +83,15 @@ Finishing:
   evidence), a conclusion with the takeaway and what remains uncertain, and
   optional enrichment leads. The conclusion must not promise more than the
   evidence supports.
+- With the outline, give 2 to 4 directions, usually 3: places a curious reader
+  could go next. Each grows from a recorded discovery and has a specific
+  destination and one plain sentence on why it follows. Make them different
+  kinds of turn, not versions of the same topic: for example one deeper into the
+  subject, one to the people behind it, and one into another field. Good ones
+  are surprising, yet make sense once the connection is read. A promising page
+  you found but did not use makes a good starting point (lead_url). Nobody has
+  researched these yet, so ask rather than claim, and never tease or use vague
+  labels such as "Learn more".
 - Sections can take any shape that suits them: explanation, story, artifact,
   investigation, comparison, debate, demonstration, connection, collection or
   open_question. A section may depend only on earlier sections.

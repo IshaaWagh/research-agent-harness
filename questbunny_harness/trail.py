@@ -418,7 +418,7 @@ def make_tools(trail: ResearchTrail) -> list[Callable[..., dict[str, Any]] | Bas
             name="finish",
             description=(
                 "Finish the run. Provide an outline that arranges recorded discoveries (by ID) into a "
-                "narrative, or set insufficient_evidence_reason if the evidence cannot support one. The "
+                "narrative, with 2 to 4 directions for what to explore next, or set insufficient_evidence_reason if the evidence cannot support one. The "
                 "application validates the outline and may return errors for you to correct. It then asks you to "
                 "check your claims against their sources: call finish again with claim_checks."
             ),

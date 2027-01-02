@@ -224,7 +224,7 @@ def test_serialized_result_uses_the_camelcase_contract():
 
     data = trail.finish_state.result.model_dump(by_alias=True, mode="json")
 
-    assert set(data) == {"status", "query", "plan", "outline", "discoveries", "sources", "unusedDiscoveryIds",
+    assert set(data) == {"status", "query", "plan", "outline", "directions", "discoveries", "sources", "unusedDiscoveryIds",
                          "validationErrors", "limitations"}
     assert set(data["outline"]) == {"subject", "angle", "openingSectionId", "sections", "conclusion", "enrichmentLeads"}
     assert set(data["outline"]["sections"][1]) == {"id", "purpose", "structure", "discoveryIds", "dependsOn"}

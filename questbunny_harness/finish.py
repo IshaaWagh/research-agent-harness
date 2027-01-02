@@ -25,15 +25,19 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 
 from questbunny_harness import claims
+from questbunny_harness.directions import resolve, validate_directions
 from questbunny_harness.outline import validate_outline
 from questbunny_harness.schemas import (
     MAX_CORRECTIONS,
+    MAX_DIRECTIONS,
     MAX_DISCOVERIES,
     MAX_ENRICHMENT_LEADS,
     MAX_SECTIONS,
+    MIN_DIRECTIONS,
     MIN_DISCOVERIES_FOR_NARRATIVE,
     ClaimCheck,
     Conclusion,
+    Direction,
     EnrichmentLead,
     Outline,
     ResearchResult,
@@ -69,6 +73,14 @@ class FinishArgs(BaseModel):
         max_length=MAX_ENRICHMENT_LEADS,
         description="Optional investigations that could enrich a section. Never required by a section.",
     )
+    directions: list[Direction] = Field(
+        default_factory=list,
+        max_length=MAX_DIRECTIONS,
+        description=(
+            f"Required with an outline: {MIN_DIRECTIONS} to {MAX_DIRECTIONS} clearly different ways the reader "
+            "could continue from here, usually 3."
+        ),
+    )
     limitations: list[str] = Field(
         default_factory=list, max_length=5, description="Honest limits of this research, in plain words."
     )
@@ -98,7 +110,7 @@ class FinishState:
         self._lock = threading.Lock()
         self.failures = 0  # outlines rejected by validation so far
         self.review_requests = 0  # how often the model was asked to check its claims
-        self._pending: tuple[Outline, list[str]] | None = None  # a valid outline waiting for that check
+        self._pending: tuple[Outline, list[Direction], list[str]] | None = None  # a valid outline waiting for that check
         self.result: ResearchResult | None = None  # set once the model's finish is final
 
     def submit(self, args: FinishArgs) -> dict[str, Any]:
@@ -125,12 +137,15 @@ class FinishState:
                     self._trail.discoveries.apply_check(verdict)
             # Checked after the corrections: a new caveat must show up in the conclusion.
             check = validate_outline(outline, self._trail.discoveries)
+            check.errors += validate_directions(args.directions, args.subject, self._trail)
             if not check.errors:
                 if self._needs_review(args):
                     self.review_requests += 1
-                    self._pending = (outline, [*args.limitations, *check.warnings])
-                    return claims.review_request(self._trail, outline)
-                self.result = self._build("complete", outline, [*args.limitations, *check.warnings])
+                    self._pending = (outline, args.directions, [*args.limitations, *check.warnings])
+                    return claims.review_request(self._trail, outline, args.directions)
+                self.result = self._build(
+                    "complete", outline, [*args.limitations, *check.warnings], directions=args.directions
+                )
                 return {"status": "finished", "result_status": "complete", "warnings": check.warnings}
 
             self.failures += 1
@@ -149,6 +164,7 @@ class FinishState:
                 outline if enough else None,
                 [*args.limitations, note, *check.warnings],
                 errors=check.errors,
+                directions=args.directions if enough else None,
             )
             return {
                 "status": "finished",
@@ -160,8 +176,8 @@ class FinishState:
         """A result for a run that ended before the model finished, built from what is recorded.
         Not stored: the model has not finished, so the run's own state is unchanged."""
         if self._pending is not None:
-            outline, limitations = self._pending
-            return self._build("partial", outline, [reason, *limitations])
+            outline, directions, limitations = self._pending
+            return self._build("partial", outline, [reason, *limitations], directions=directions)
         return self._build("partial", None, [reason])
 
     def _needs_review(self, args: FinishArgs) -> bool:
@@ -181,6 +197,7 @@ class FinishState:
         outline: Outline | None,
         limitations: list[str],
         errors: list[str] | None = None,
+        directions: list[Direction] | None = None,
     ) -> ResearchResult:
         store = self._trail.discoveries
         accepted = store.accepted
@@ -215,6 +232,7 @@ class FinishState:
             query=self._trail.task,
             plan=self._trail.plan,
             outline=outline,
+            directions=resolve(directions or [], self._trail),
             discoveries=[
                 ResolvedDiscovery(
                     id=item.id,
